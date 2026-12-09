@@ -52,6 +52,7 @@ fun AttendanceScreen(
     onRetakeSelfie: () -> Unit,
     onSubmitAttendance: () -> Unit,
     onRefreshLocation: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -62,6 +63,7 @@ fun AttendanceScreen(
                 uiState = uiState,
                 onStartAttendanceFlow = onStartAttendanceFlow,
                 onRefreshLocation = onRefreshLocation,
+                onOpenHistory = onOpenHistory,
                 onOpenSettings = onOpenSettings,
                 onLogout = onLogout
             )
@@ -102,6 +104,7 @@ private fun AttendanceHomeView(
     uiState: AttendanceScreenUiState,
     onStartAttendanceFlow: (String) -> Unit,
     onRefreshLocation: () -> Unit,
+    onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
@@ -145,6 +148,7 @@ private fun AttendanceHomeView(
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Absensi",
+            onOpenHistory = onOpenHistory,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
         )

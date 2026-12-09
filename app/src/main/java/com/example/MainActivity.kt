@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -18,6 +19,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -29,6 +31,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.AppTab
 import com.example.data.model.AttendanceStep
+import com.example.ui.components.AttendanceHistoryDialog
 import com.example.ui.components.SettingsDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.AbsensiSasTheme
@@ -42,50 +45,33 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             AbsensiSasTheme {
-                MainAppShell(viewModel = viewModel)
+                MainAppContent(viewModel = viewModel)
             }
         }
     }
 }
 
-data class BottomNavItem(
-    val tab: AppTab,
-    val icon: ImageVector,
-    val label: String
-)
-
-val NAV_ITEMS = listOf(
-    BottomNavItem(AppTab.ATTENDANCE, Icons.Default.CheckCircle, "Absensi"),
-    BottomNavItem(AppTab.OVERTIME, Icons.Default.Timer, "Lembur"),
-    BottomNavItem(AppTab.LEAVE, Icons.Default.EventBusy, "Cuti"),
-    BottomNavItem(AppTab.PATROL, Icons.Default.DirectionsCar, "Patroli"),
-    BottomNavItem(AppTab.PAYSLIP, Icons.Default.ReceiptLong, "Slip Gaji")
-)
-
 @Composable
-fun MainAppShell(viewModel: AttendanceViewModel) {
+fun MainAppContent(viewModel: AttendanceViewModel) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     var showSettingsDialog by remember { mutableStateOf(false) }
 
-    // Request Camera and Location runtime permissions
+    val context = LocalContext.current
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
-        val hasLoc = permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-                permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        val hasCam = permissions[Manifest.permission.CAMERA] == true
-        viewModel.updatePermissionState(hasLoc, hasCam)
-        if (hasLoc) {
-            viewModel.refreshLocation()
+        val cameraGranted = permissions[Manifest.permission.CAMERA] ?: false
+        val locGranted = permissions[Manifest.permission.ACCESS_FINE_LOCATION] ?: false
+        if (cameraGranted || locGranted) {
+            viewModel.selectTab(AppTab.ATTENDANCE)
         }
     }
 
     LaunchedEffect(Unit) {
-        val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        val hasLoc = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        viewModel.updatePermissionState(hasLoc, hasCam)
-        if (!hasCam || !hasLoc) {
+        val cameraCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val locCheck = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!cameraCheck || !locCheck) {
             permissionLauncher.launch(
                 arrayOf(
                     Manifest.permission.CAMERA,
@@ -96,76 +82,77 @@ fun MainAppShell(viewModel: AttendanceViewModel) {
         }
     }
 
-    // Hardware Back Button Navigation Handler
-    BackHandler(enabled = uiState.isLoggedIn) {
-        when {
-            showSettingsDialog -> {
-                showSettingsDialog = false
-            }
-            uiState.attendanceStep != AttendanceStep.HOME -> {
-                viewModel.stepBack()
-            }
-            uiState.currentTab != AppTab.ATTENDANCE -> {
-                viewModel.selectTab(AppTab.ATTENDANCE)
-            }
-        }
-    }
-
     if (!uiState.isLoggedIn) {
         LoginScreen(
             employeeIdInput = uiState.loginInputId,
             passwordInput = uiState.loginInputPassword,
-            employees = uiState.sheetEmployees,
-            matchedEmployee = uiState.matchedEmployee,
             errorMessage = uiState.loginError,
             isLoading = uiState.isLoginLoading,
-            isSyncing = uiState.isSyncing,
-            syncMessage = uiState.syncMessage,
             onEmployeeIdChange = viewModel::onLoginIdChange,
             onPasswordChange = viewModel::onLoginPasswordChange,
-            onLoginClick = viewModel::login,
-            onSyncClick = viewModel::syncEmployeesOnline
+            onLoginClick = viewModel::login
         )
     } else {
         Scaffold(
             bottomBar = {
                 // Only show bottom navigation when on the main screens (not inside camera/confirm steps)
                 if (uiState.attendanceStep == AttendanceStep.HOME) {
-                    NavigationBar(
-                        containerColor = Color.White,
-                        tonalElevation = 8.dp,
+                    Box(
                         modifier = Modifier
-                            .windowInsetsPadding(WindowInsets.navigationBars)
-                            .testTag("bottom_nav_bar")
-                    ) {
-                        for (item in NAV_ITEMS) {
-                            val selected = uiState.currentTab == item.tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { viewModel.selectTab(item.tab) },
-                                icon = {
-                                    Icon(
-                                        imageVector = item.icon,
-                                        contentDescription = item.label,
-                                        modifier = Modifier.size(22.dp)
+                            .fillMaxWidth()
+                            .background(
+                                Brush.linearGradient(
+                                    colors = listOf(
+                                        Color(0xFFE0F2FE),
+                                        Color(0xFFBAE6FD),
+                                        Color(0xFFE0F2FE)
                                     )
-                                },
-                                label = {
-                                    Text(
-                                        text = item.label,
-                                        fontSize = 11.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = Color(0xFF015AAA),
-                                    selectedTextColor = Color(0xFF003B73),
-                                    indicatorColor = Color(0xFFE6F2FC),
-                                    unselectedIconColor = Color(0xFF64748B),
-                                    unselectedTextColor = Color(0xFF64748B)
-                                ),
-                                modifier = Modifier.testTag("nav_item_${item.label.lowercase()}")
+                                )
                             )
+                    ) {
+                        NavigationBar(
+                            containerColor = Color.Transparent,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .testTag("bottom_nav_bar")
+                        ) {
+                            val navItems = listOf(
+                                Triple(AppTab.ATTENDANCE, "Absen", Icons.Default.Fingerprint),
+                                Triple(AppTab.OVERTIME, "Lembur", Icons.Default.Timer),
+                                Triple(AppTab.LEAVE, "Izin", Icons.Default.EventNote),
+                                Triple(AppTab.PATROL, "Patroli", Icons.Default.Security),
+                                Triple(AppTab.PAYSLIP, "Gaji", Icons.Default.ReceiptLong)
+                            )
+                            for (item in navItems) {
+                                val selected = uiState.currentTab == item.first
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { viewModel.selectTab(item.first) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = item.third,
+                                            contentDescription = item.second,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = item.second,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color(0xFF015AAA),
+                                        selectedTextColor = Color(0xFF003B73),
+                                        indicatorColor = Color.White,
+                                        unselectedIconColor = Color(0xFF475569),
+                                        unselectedTextColor = Color(0xFF475569)
+                                    ),
+                                    modifier = Modifier.testTag("nav_item_${item.second.lowercase()}")
+                                )
+                            }
                         }
                     }
                 }
@@ -190,6 +177,7 @@ fun MainAppShell(viewModel: AttendanceViewModel) {
                             onRetakeSelfie = viewModel::onRetakeSelfie,
                             onSubmitAttendance = viewModel::submitAttendance,
                             onRefreshLocation = viewModel::refreshLocation,
+                            onOpenHistory = { viewModel.showHistoryDialog(true) },
                             onOpenSettings = { showSettingsDialog = true },
                             onLogout = viewModel::logout
                         )
@@ -231,6 +219,14 @@ fun MainAppShell(viewModel: AttendanceViewModel) {
                 }
             }
         }
+    }
+
+    // History Dialog
+    if (uiState.showHistoryDialog) {
+        AttendanceHistoryDialog(
+            historyList = uiState.attendanceHistory,
+            onDismiss = { viewModel.showHistoryDialog(false) }
+        )
     }
 
     // Settings Dialog

@@ -2,12 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -18,7 +14,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -27,7 +22,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -38,16 +32,12 @@ fun LoginScreen(
     modifier: Modifier = Modifier,
     employeeIdInput: String,
     passwordInput: String,
-    employees: List<SheetEmployee>,
-    matchedEmployee: SheetEmployee?,
+    matchedEmployee: SheetEmployee? = null,
     errorMessage: String?,
     isLoading: Boolean,
-    isSyncing: Boolean,
-    syncMessage: String?,
     onEmployeeIdChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
-    onLoginClick: () -> Unit,
-    onSyncClick: () -> Unit
+    onLoginClick: () -> Unit
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -66,49 +56,56 @@ fun LoginScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 480.dp)
-                    .padding(24.dp)
+                    .padding(horizontal = 24.dp, vertical = 20.dp)
                     .verticalScroll(rememberScrollState()),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                // Header Logo
-                Box(
+                // Header Logo SASIMO - Enlarged and Prominent
+                Surface(
                     modifier = Modifier
-                        .size(80.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(Color.White)
-                        .padding(10.dp),
-                    contentAlignment = Alignment.Center
+                        .size(130.dp)
+                        .testTag("login_sasimo_logo"),
+                    shape = RoundedCornerShape(26.dp),
+                    color = Color.White,
+                    shadowElevation = 3.dp
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.logo_saspark),
-                        contentDescription = "SAS Logo",
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.logo_saspark),
+                            contentDescription = "SASIMO Logo",
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "SASPARK",
-                    fontSize = 26.sp,
+                    text = "SASIMO",
+                    fontSize = 28.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color(0xFF015AAA),
-                    letterSpacing = 1.sp
+                    letterSpacing = 1.2.sp
                 )
 
                 Text(
-                    text = "Absensi & Operasional Pekerja",
-                    fontSize = 13.sp,
+                    text = "Saspark Information Mobile",
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFF64748B)
                 )
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(28.dp))
 
                 // Card Container
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = Color.White),
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
@@ -130,11 +127,11 @@ fun LoginScreen(
 
                         Spacer(modifier = Modifier.height(20.dp))
 
-                        // Employee ID Input
+                        // Employee ID Input - Text in soft black (non-contrasting)
                         OutlinedTextField(
                             value = employeeIdInput,
                             onValueChange = onEmployeeIdChange,
-                            label = { Text("ID Pegawai (Contoh: SAS001)") },
+                            label = { Text("ID Pegawai") },
                             leadingIcon = {
                                 Icon(Icons.Default.Badge, contentDescription = null, tint = Color(0xFF015AAA))
                             },
@@ -143,89 +140,27 @@ fun LoginScreen(
                                 keyboardType = KeyboardType.Text,
                                 imeAction = ImeAction.Next
                             ),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color(0xFF1E293B),
+                                unfocusedTextColor = Color(0xFF1E293B),
+                                focusedBorderColor = Color(0xFF015AAA),
+                                unfocusedBorderColor = Color(0xFFCBD5E1),
+                                focusedLabelColor = Color(0xFF015AAA),
+                                unfocusedLabelColor = Color(0xFF64748B),
+                                cursorColor = Color(0xFF015AAA)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_id_input"),
                             shape = RoundedCornerShape(12.dp)
                         )
 
-                        // Quick Select Chips for Registered Employees
-                        if (employees.isNotEmpty()) {
-                            Spacer(modifier = Modifier.height(10.dp))
-                            Text(
-                                text = "Pilih Cepat Petugas Terdaftar:",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color(0xFF64748B)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(employees.take(8)) { emp ->
-                                    val isSelected = emp.idPegawai.equals(employeeIdInput, ignoreCase = true)
-                                    Surface(
-                                        color = if (isSelected) Color(0xFF015AAA) else Color(0xFFF1F5F9),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.clickable {
-                                            onEmployeeIdChange(emp.idPegawai)
-                                        }
-                                    ) {
-                                        Text(
-                                            text = "${emp.idPegawai} · ${emp.nama.split(" ").firstOrNull() ?: ""}",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = if (isSelected) Color.White else Color(0xFF334155),
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Matched Employee Badge
-                        if (matchedEmployee != null) {
-                            Spacer(modifier = Modifier.height(14.dp))
-                            Surface(
-                                color = Color(0xFFDCFCE7),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        Icons.Default.CheckCircle,
-                                        contentDescription = null,
-                                        tint = Color(0xFF16A34A),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Column {
-                                        Text(
-                                            text = matchedEmployee.nama,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF14532D)
-                                        )
-                                        Text(
-                                            text = "${matchedEmployee.role} • Shift: ${matchedEmployee.defaultShift}",
-                                            fontSize = 11.sp,
-                                            color = Color(0xFF166534)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Password Field (if needed)
+                        // Password Field
                         Spacer(modifier = Modifier.height(14.dp))
                         OutlinedTextField(
                             value = passwordInput,
                             onValueChange = onPasswordChange,
-                            label = { Text("Password (Jika ada)") },
+                            label = { Text("Password") },
                             leadingIcon = {
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = Color(0xFF015AAA))
                             },
@@ -244,6 +179,15 @@ fun LoginScreen(
                                 imeAction = ImeAction.Done
                             ),
                             keyboardActions = KeyboardActions(onDone = { onLoginClick() }),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = Color(0xFF1E293B),
+                                unfocusedTextColor = Color(0xFF1E293B),
+                                focusedBorderColor = Color(0xFF015AAA),
+                                unfocusedBorderColor = Color(0xFFCBD5E1),
+                                focusedLabelColor = Color(0xFF015AAA),
+                                unfocusedLabelColor = Color(0xFF64748B),
+                                cursorColor = Color(0xFF015AAA)
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_password_input"),
@@ -280,7 +224,7 @@ fun LoginScreen(
 
                         Spacer(modifier = Modifier.height(24.dp))
 
-                        // Submit Login Button
+                        // Submit Button
                         Button(
                             onClick = onLoginClick,
                             modifier = Modifier
@@ -296,7 +240,7 @@ fun LoginScreen(
                             } else {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "Masuk ke Sistem",
+                                        text = "Login",
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White
@@ -309,36 +253,9 @@ fun LoginScreen(
                     }
                 }
 
-                // Sync Database Footer Action
-                Spacer(modifier = Modifier.height(20.dp))
-
-                TextButton(
-                    onClick = onSyncClick,
-                    enabled = !isSyncing,
-                    modifier = Modifier.testTag("sync_google_sheet_button")
-                ) {
-                    if (isSyncing) {
-                        CircularProgressIndicator(
-                            color = Color(0xFF015AAA),
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                    } else {
-                        Icon(Icons.Default.Sync, contentDescription = null, tint = Color(0xFF015AAA), modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                    }
-                    Text(
-                        text = syncMessage ?: "Sinkronisasi Database Google Sheet",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF015AAA)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(24.dp))
                 Text(
-                    text = "v1.0.0 • SASPARK Attendance",
+                    text = "v1.0.0 • SASIMO",
                     fontSize = 11.sp,
                     color = Color(0xFF94A3B8)
                 )

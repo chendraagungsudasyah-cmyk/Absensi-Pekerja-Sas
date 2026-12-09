@@ -7,7 +7,6 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.*
 import com.example.data.repository.AttendanceRepository
-import com.example.data.util.Haversine
 import com.example.data.util.SelfieProcessor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -47,7 +46,8 @@ data class AttendanceScreenUiState(
     val leaveRequests: List<LeaveRequestEntry> = emptyList(),
     val vehiclePatrols: List<VehiclePatrolEntry> = emptyList(),
     val hasLocationPermission: Boolean = false,
-    val hasCameraPermission: Boolean = false
+    val hasCameraPermission: Boolean = false,
+    val showHistoryDialog: Boolean = false
 )
 
 class AttendanceViewModel(application: Application) : AndroidViewModel(application) {
@@ -108,7 +108,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Login handlers
     fun onLoginIdChange(id: String) {
         val clean = id.trim().uppercase()
         val matched = _uiState.value.sheetEmployees.find { it.idPegawai.uppercase() == clean }
@@ -199,7 +198,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Tab Navigation
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(currentTab = tab) }
         if (tab == AppTab.ATTENDANCE || tab == AppTab.OVERTIME || tab == AppTab.PATROL) {
@@ -207,7 +205,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Attendance Flow
     fun startAttendanceFlow(jenisAbsen: String) {
         val role = _uiState.value.role
         val shift = _uiState.value.shift
@@ -366,7 +363,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    // Overtime
     fun submitOvertime(
         action: String,
         category: String,
@@ -448,7 +444,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(overtimeEntries = updated) }
     }
 
-    // Leave Request
     fun submitLeaveRequest(
         leaveType: String,
         startDate: String,
@@ -503,7 +498,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(leaveRequests = updated) }
     }
 
-    // Vehicle Patrol
     fun submitVehiclePatrol(
         area: String,
         type: String,
@@ -565,7 +559,6 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update { it.copy(vehiclePatrols = updated) }
     }
 
-    // Server Config
     fun saveServerConfig(config: RuntimeServerConfig) {
         prefs.saveServerConfig(config)
         _uiState.update { it.copy(runtimeConfig = config) }
@@ -643,5 +636,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 hasCameraPermission = hasCamera
             )
         }
+    }
+
+    fun showHistoryDialog(show: Boolean) {
+        _uiState.update { it.copy(showHistoryDialog = show) }
     }
 }
