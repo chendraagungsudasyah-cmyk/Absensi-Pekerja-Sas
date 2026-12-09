@@ -1,0 +1,160 @@
+package com.example.data.model
+
+import android.graphics.Bitmap
+
+enum class AttendanceStep {
+    HOME,
+    CHECK_LOCATION,
+    TAKE_PHOTO,
+    CONFIRM_SAVE
+}
+
+enum class AppTab(val title: String) {
+    ATTENDANCE("Absensi"),
+    OVERTIME("Lembur"),
+    LEAVE("Cuti"),
+    PATROL("Patroli"),
+    PAYSLIP("Slip Gaji")
+}
+
+data class RuntimeServerConfig(
+    val targetLat: Double = -7.272780,
+    val targetLng: Double = 112.741040,
+    val maxRadiusMeter: Double = 100.0,
+    val gasWebAppUrl: String = "https://script.google.com/macros/s/AKfycby_f5s1Pc8Wdy1mWB45zweYKk7QTm3hylYblNniaaNRLu-YdwUv-61OYDQkcP3HXnHd/exec",
+    val googleSheetCsvUrl: String = "",
+    val hasCustomLocationOverride: Boolean = false
+)
+
+data class SheetEmployee(
+    val idPegawai: String,
+    val nama: String,
+    val role: String = "Petugas",
+    val defaultShift: String = "pagi",
+    val defaultLocation: String = "Pos Masuk",
+    val siteLatitude: Double? = null,
+    val siteLongitude: Double? = null,
+    val siteName: String? = null,
+    val siteRadiusMeter: Double? = null,
+    val attendanceCount: Int = 0,
+    val password: String? = null
+)
+
+sealed class GpsUiState {
+    object PermissionRequired : GpsUiState()
+    object Loading : GpsUiState()
+    data class Available(
+        val latitude: Double,
+        val longitude: Double,
+        val accuracyMeters: Float,
+        val distanceMeters: Double,
+        val isWithinRadius: Boolean,
+        val updatedAtLabel: String
+    ) : GpsUiState()
+    data class Error(val message: String) : GpsUiState()
+}
+
+data class CapturedSelfie(
+    val bitmap: Bitmap? = null,
+    val base64DataUri: String,
+    val fileName: String,
+    val sizeKb: Int,
+    val timestampLabel: String,
+    val coordinateLabel: String
+)
+
+data class AttendancePayload(
+    val idPegawai: String,
+    val nama: String,
+    val role: String,
+    val jenisAbsen: String,
+    val lokasiKeterangan: String,
+    val status: String = "Hadir",
+    val koordinat: String,
+    val jarak: Double,
+    val latitude: Double,
+    val longitude: Double,
+    val shift: String,
+    val imageBase64: String,
+    val fileName: String
+)
+
+data class AttendanceLogEntry(
+    val id: String,
+    val dateKey: String,
+    val timeLabel: String,
+    val idPegawai: String,
+    val nama: String,
+    val role: String,
+    val jenisAbsen: String,
+    val shift: String,
+    val lokasiKeterangan: String,
+    val status: String = "Hadir",
+    val koordinat: String,
+    val jarakMeter: Double,
+    val isWithinRadius: Boolean,
+    val fileName: String = "",
+    val serverMessage: String = "",
+    val driveUrl: String = ""
+)
+
+data class OvertimeEntry(
+    val id: String,
+    val dateKey: String,
+    val startTime: String,
+    val endTime: String,
+    val durationMinutes: Int,
+    val idPegawai: String,
+    val nama: String,
+    val role: String,
+    val category: String,
+    val location: String,
+    val reason: String,
+    val shift: String = "",
+    val overtimeAction: String = "Mulai Lembur",
+    val syncStatus: String = "Tersimpan Lokal",
+    val createdAtLabel: String = "",
+    val driveUrl: String = "",
+    val fileName: String = ""
+)
+
+data class LeaveRequestEntry(
+    val id: String,
+    val leaveType: String,
+    val startDate: String,
+    val endDate: String,
+    val totalDays: Int,
+    val idPegawai: String,
+    val nama: String,
+    val role: String,
+    val replacementOfficer: String,
+    val emergencyContact: String,
+    val reason: String,
+    val approvalStatus: String = "Menunggu Persetujuan",
+    val syncStatus: String = "Tersimpan Lokal",
+    val createdAtLabel: String = ""
+)
+
+data class VehiclePatrolEntry(
+    val id: String,
+    val dateKey: String,
+    val timeLabel: String,
+    val idPegawai: String,
+    val nama: String,
+    val role: String,
+    val patrolArea: String,
+    val vehicleType: String,
+    val vehiclePlate: String,
+    val odometerKm: String,
+    val conditionStatus: String, // 'Aman' | 'Ada Temuan' | 'Butuh Tindak Lanjut'
+    val coordinateLabel: String,
+    val notes: String,
+    val photoBase64: String? = null,
+    val syncStatus: String = "Tersimpan Lokal"
+)
+
+data class SubmissionFeedback(
+    val isSuccess: Boolean,
+    val title: String,
+    val message: String
+)

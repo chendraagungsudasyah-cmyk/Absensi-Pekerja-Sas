@@ -1,0 +1,6 @@
+{
+  "name": "Absensi SAS",
+  "description": "Aplikasi Absensi Pekerja SAS dengan selfie kamera watermark, validasi GPS radius, lembur, pengajuan cuti, dan patroli kendaraan.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

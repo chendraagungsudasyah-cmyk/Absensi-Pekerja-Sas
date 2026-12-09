@@ -1,0 +1,147 @@
+package com.example.data.config
+
+object AttendanceConfig {
+    const val TARGET_LAT = -7.272780
+    const val TARGET_LNG = 112.741040
+    const val MAX_RADIUS_METER = 100.0
+    const val GAS_DEPLOYMENT_ID = "AKfycby_f5s1Pc8Wdy1mWB45zweYKk7QTm3hylYblNniaaNRLu-YdwUv-61OYDQkcP3HXnHd"
+    const val GAS_WEB_APP_URL = "https://script.google.com/macros/s/$GAS_DEPLOYMENT_ID/exec"
+    const val OVERTIME_DRIVE_FOLDER_ID = "19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw"
+    const val OVERTIME_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw?usp=drive_link"
+
+    const val SHIFT_MOBILE = "Mobile"
+
+    val roles = listOf("Petugas", "Team Leader", "SPV", "Koordinator", "Admin")
+    val attendanceTypes = listOf("Masuk", "Pulang")
+    val shifts = listOf(
+        "pagi",
+        "sore",
+        "malam",
+        "st1",
+        "st2",
+        "st3",
+        "shift1019",
+        "shift0716"
+    )
+
+    val guardPostPresets = listOf(
+        "Pos Masuk",
+        "Pos Keluar",
+        "Management Office",
+        "Besmen",
+        "Mobile"
+    )
+
+    val overtimeCategories = listOf(
+        "Lembur",
+        "Lembur Padel",
+        "Lembur Wedding",
+        "Lembur Penebalan",
+        "Tuker Jaga"
+    )
+
+    val overtimeLocations = listOf(
+        "Pos Masuk",
+        "Pos Keluar",
+        "Pos Keluar Plaza BRI",
+        "Pos 3",
+        "Pos 4 Mobile",
+        "Pos Parkir Basement",
+        "Management Office",
+        "Parking Building",
+        "Posko",
+        "Mobile"
+    )
+
+    val patrolAreas = listOf(
+        "Area Parkir Mobil",
+        "Area Parkir Motor",
+        "Besmen B1 / B2",
+        "Perimeter Luar",
+        "Pos Masuk - Pos Keluar"
+    )
+
+    val vehicleTypes = listOf(
+        "Motor Patroli",
+        "Mobil Patroli",
+        "Sepeda Listrik",
+        "Patroli Area Kendaraan"
+    )
+
+    val leaveTypes = listOf(
+        "Cuti Tahunan",
+        "Cuti Sakit",
+        "Izin Keperluan Khusus",
+        "Cuti Penting / Keluarga"
+    )
+
+    fun isSupervisorRole(role: String): Boolean {
+        val clean = role.trim().lowercase()
+        return clean == "spv" || clean == "supervisor"
+    }
+
+    fun isSpvOnlyShiftId(shiftId: String): Boolean {
+        val clean = shiftId.trim().lowercase()
+        return clean == "shift0716" || clean == "shift 07-16" || clean == "07-16"
+    }
+
+    fun normalizeShiftId(raw: String): String {
+        val clean = raw.trim().lowercase()
+        return when (clean) {
+            "pagi" -> "pagi"
+            "sore" -> "sore"
+            "malam" -> "malam"
+            "shift0716", "shift 07-16", "shift 07-16 (spv)", "07-16" -> "shift0716"
+            "shift1019", "shift 10-19", "10-19" -> "shift1019"
+            "st1", "st 1" -> "st1"
+            "st2", "st 2" -> "st2"
+            "st3", "st 3" -> "st3"
+            "mobile", "mobile (bebas radius)" -> SHIFT_MOBILE
+            else -> clean
+        }
+    }
+
+    fun shiftsForRole(role: String): List<String> {
+        val isSpv = isSupervisorRole(role)
+        val base = shifts.filter { isSpv || !isSpvOnlyShiftId(it) }
+        return if (isSpv) base + listOf(SHIFT_MOBILE) else base
+    }
+
+    fun isRadiusExempt(role: String, shift: String): Boolean {
+        return isSupervisorRole(role) && shift.trim().equals(SHIFT_MOBILE, ignoreCase = true)
+    }
+
+    fun normalizeGasWebAppUrl(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        if (clean.startsWith("http://", ignoreCase = true) || clean.startsWith("https://", ignoreCase = true)) {
+            return clean
+        }
+        val bareId = clean.trim('/')
+        if (!bareId.contains('/') && !bareId.contains(' ')) {
+            return "https://script.google.com/macros/s/$bareId/exec"
+        }
+        return clean
+    }
+
+    fun normalizeGoogleSheetCsvUrl(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        val lower = clean.lowercase()
+        if (lower.contains("/export") || lower.contains("/gviz/tq") || lower.contains("output=csv") || lower.contains("/pub?")) {
+            return clean
+        }
+        val regex = Regex("docs\\.google\\.com/spreadsheets/d/(?!e/)([a-zA-Z0-9_-]+)")
+        val match = regex.find(clean)
+        if (match != null) {
+            val sheetId = match.groupValues[1]
+            val gidMatch = Regex("[?#&]gid=([0-9]+)").find(clean)
+            val explicitGid = gidMatch?.groupValues?.get(1)
+            if (explicitGid != null && explicitGid != "0") {
+                return "https://docs.google.com/spreadsheets/d/$sheetId/export?format=csv&gid=$explicitGid"
+            }
+            return "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Users"
+        }
+        return clean
+    }
+}
