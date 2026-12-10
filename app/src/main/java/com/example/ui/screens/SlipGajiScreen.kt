@@ -33,6 +33,7 @@ fun SlipGajiScreen(
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Slip Gaji",
+            profilePhotoBase64 = uiState.profilePhotoBase64,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
         )

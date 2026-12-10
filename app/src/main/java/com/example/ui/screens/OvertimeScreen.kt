@@ -37,9 +37,46 @@ fun OvertimeScreen(
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
 ) {
+    val overtimeLocationOptions = remember(
+        uiState.idLokasi,
+        uiState.lokasiKeterangan,
+        uiState.siteLocations,
+        uiState.sheetEmployees
+    ) {
+        val combined = mutableListOf<Pair<String, String>>() // idLokasi to namaLokasi
+        if (uiState.lokasiKeterangan.isNotBlank()) {
+            combined.add(uiState.idLokasi to uiState.lokasiKeterangan)
+        }
+        uiState.siteLocations.forEach { site ->
+            if (site.namaLokasi.isNotBlank()) {
+                combined.add(site.idLokasi to site.namaLokasi)
+            }
+        }
+        uiState.sheetEmployees.forEach { emp ->
+            val empLocName = emp.siteName?.ifBlank { null } ?: emp.defaultLocation.ifBlank { null }
+            if (empLocName != null) {
+                combined.add(emp.idLokasi to empLocName)
+            }
+        }
+        if (combined.isEmpty()) {
+            AttendanceConfig.overtimeLocations.forEach { combined.add("" to it) }
+        }
+        combined
+            .groupBy { it.second.lowercase() }
+            .map { (_, entries) ->
+                entries.firstOrNull { it.first.isNotBlank() } ?: entries.first()
+            }
+    }
+
     var actionType by remember { mutableStateOf("Mulai Lembur") }
     var selectedCategory by remember { mutableStateOf(AttendanceConfig.overtimeCategories[0]) }
-    var locationInput by remember { mutableStateOf(AttendanceConfig.overtimeLocations[0]) }
+    var locationInput by remember(uiState.lokasiKeterangan) {
+        mutableStateOf(
+            uiState.lokasiKeterangan.ifBlank {
+                overtimeLocationOptions.firstOrNull()?.second ?: ""
+            }
+        )
+    }
     var reasonInput by remember { mutableStateOf("") }
     var showCamera by remember { mutableStateOf(false) }
     var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -65,6 +102,7 @@ fun OvertimeScreen(
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Lembur",
+            profilePhotoBase64 = uiState.profilePhotoBase64,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
         )
@@ -146,19 +184,24 @@ fun OvertimeScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Location Preset
-                    Text("Lokasi Penempatan", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155))
+                    // Location Preset from Users / Lokasi
+                    Text("Lokasi Kerja", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF334155))
                     Spacer(modifier = Modifier.height(8.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(AttendanceConfig.overtimeLocations) { loc ->
-                            val isSel = locationInput == loc
+                        items(overtimeLocationOptions) { (idLoc, locName) ->
+                            val isSel = locationInput.equals(locName, ignoreCase = true)
+                            val label = if (idLoc.isNotBlank() && !locName.equals(idLoc, ignoreCase = true)) {
+                                "$idLoc • $locName"
+                            } else {
+                                locName
+                            }
                             Surface(
                                 color = if (isSel) Color(0xFF015AAA) else Color(0xFFF1F5F9),
                                 shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.clickable { locationInput = loc }
+                                modifier = Modifier.clickable { locationInput = locName }
                             ) {
                                 Text(
-                                    text = loc,
+                                    text = label,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = if (isSel) Color.White else Color(0xFF334155),

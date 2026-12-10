@@ -18,6 +18,7 @@ class AttendancePreferences(context: Context) {
         private const val KEY_EMPLOYEE_ROLE = "session_employee_role"
         private const val KEY_EMPLOYEE_SHIFT = "session_employee_shift"
         private const val KEY_EMPLOYEE_LOCATION = "session_employee_location"
+        private const val KEY_EMPLOYEE_LOCATION_ID = "session_employee_location_id"
         private const val KEY_PROFILE_PHOTO = "session_profile_photo"
 
         private const val KEY_TARGET_LAT = "config_target_lat"
@@ -32,6 +33,8 @@ class AttendancePreferences(context: Context) {
         private const val KEY_LEAVE_JSON = "leave_json"
         private const val KEY_PATROL_JSON = "patrol_json"
         private const val KEY_EMPLOYEES_JSON = "cached_employees_json"
+        private const val KEY_LOCATIONS_JSON = "cached_locations_json"
+        private const val KEY_CSV_DB_SIGNATURE = "csv_database_signature"
     }
 
     // Session
@@ -56,17 +59,89 @@ class AttendancePreferences(context: Context) {
         set(value) = prefs.edit().putString(KEY_EMPLOYEE_SHIFT, value).apply()
 
     var employeeLocation: String
-        get() = prefs.getString(KEY_EMPLOYEE_LOCATION, AttendanceConfig.guardPostPresets[0]) ?: AttendanceConfig.guardPostPresets[0]
+        get() = prefs.getString(KEY_EMPLOYEE_LOCATION, "") ?: ""
         set(value) = prefs.edit().putString(KEY_EMPLOYEE_LOCATION, value).apply()
+
+    var employeeLocationId: String
+        get() = prefs.getString(KEY_EMPLOYEE_LOCATION_ID, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_EMPLOYEE_LOCATION_ID, value).apply()
 
     var profilePhotoBase64: String?
         get() = prefs.getString(KEY_PROFILE_PHOTO, null)
         set(value) = prefs.edit().putString(KEY_PROFILE_PHOTO, value).apply()
 
+    var csvDatabaseSignature: String
+        get() = prefs.getString(KEY_CSV_DB_SIGNATURE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_CSV_DB_SIGNATURE, value).apply()
+
+    fun saveProfilePhoto(employeeId: String, base64: String?) {
+        val cleanId = employeeId.trim().uppercase()
+        prefs.edit().apply {
+            if (cleanId.isNotEmpty()) {
+                val perUserKey = "user_profile_photo_$cleanId"
+                if (base64.isNullOrBlank()) {
+                    remove(perUserKey)
+                } else {
+                    putString(perUserKey, base64)
+                }
+            }
+            if (base64.isNullOrBlank()) {
+                remove(KEY_PROFILE_PHOTO)
+            } else {
+                putString(KEY_PROFILE_PHOTO, base64)
+            }
+        }.apply()
+    }
+
+    fun loadProfilePhoto(employeeId: String): String? {
+        val cleanId = employeeId.trim().uppercase()
+        if (cleanId.isNotEmpty()) {
+            val perUser = prefs.getString("user_profile_photo_$cleanId", null)
+            if (!perUser.isNullOrBlank()) return perUser
+        }
+        return profilePhotoBase64?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveUserProfile(employeeId: String, name: String, role: String, location: String, locationId: String = "") {
+        val cleanId = employeeId.trim().uppercase()
+        if (cleanId.isNotEmpty()) {
+            val obj = JSONObject().apply {
+                put("name", name)
+                put("role", role)
+                put("location", location)
+                put("locationId", locationId)
+            }
+            prefs.edit().putString("user_profile_$cleanId", obj.toString()).apply()
+        }
+        employeeName = name
+        employeeRole = role
+        employeeLocation = location
+        if (locationId.isNotEmpty()) {
+            employeeLocationId = locationId
+        }
+    }
+
+    fun loadUserProfile(employeeId: String): Triple<String, String, String>? {
+        val cleanId = employeeId.trim().uppercase()
+        if (cleanId.isEmpty()) return null
+        val raw = prefs.getString("user_profile_$cleanId", null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            Triple(
+                obj.optString("name", ""),
+                obj.optString("role", ""),
+                obj.optString("location", "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun clearSession() {
         prefs.edit()
             .putBoolean(KEY_LOGGED_IN, false)
             .putString(KEY_EMPLOYEE_ID, "")
+            .remove(KEY_PROFILE_PHOTO)
             .apply()
     }
 
@@ -76,7 +151,9 @@ class AttendancePreferences(context: Context) {
         val lng = prefs.getString(KEY_TARGET_LNG, null)?.toDoubleOrNull() ?: AttendanceConfig.TARGET_LNG
         val radius = prefs.getString(KEY_MAX_RADIUS, null)?.toDoubleOrNull() ?: AttendanceConfig.MAX_RADIUS_METER
         val gasUrl = prefs.getString(KEY_GAS_URL, null)?.ifEmpty { AttendanceConfig.GAS_WEB_APP_URL } ?: AttendanceConfig.GAS_WEB_APP_URL
-        val csvUrl = prefs.getString(KEY_SHEET_CSV_URL, "") ?: ""
+        val csvUrl = prefs.getString(KEY_SHEET_CSV_URL, null)
+            ?.ifBlank { AttendanceConfig.DEFAULT_GOOGLE_SHEET_CSV_URL }
+            ?: AttendanceConfig.DEFAULT_GOOGLE_SHEET_CSV_URL
         val override = prefs.getBoolean(KEY_CUSTOM_OVERRIDE, false)
 
         return RuntimeServerConfig(
@@ -90,12 +167,13 @@ class AttendancePreferences(context: Context) {
     }
 
     fun saveServerConfig(config: RuntimeServerConfig) {
+        val permanentCsvUrl = config.googleSheetCsvUrl.ifBlank { AttendanceConfig.DEFAULT_GOOGLE_SHEET_CSV_URL }
         prefs.edit()
             .putString(KEY_TARGET_LAT, config.targetLat.toString())
             .putString(KEY_TARGET_LNG, config.targetLng.toString())
             .putString(KEY_MAX_RADIUS, config.maxRadiusMeter.toString())
             .putString(KEY_GAS_URL, config.gasWebAppUrl)
-            .putString(KEY_SHEET_CSV_URL, config.googleSheetCsvUrl)
+            .putString(KEY_SHEET_CSV_URL, permanentCsvUrl)
             .putBoolean(KEY_CUSTOM_OVERRIDE, config.hasCustomLocationOverride)
             .apply()
     }
@@ -398,6 +476,11 @@ class AttendancePreferences(context: Context) {
                 put("role", emp.role)
                 put("defaultShift", emp.defaultShift)
                 put("defaultLocation", emp.defaultLocation)
+                put("idLokasi", emp.idLokasi)
+                put("siteName", emp.siteName ?: "")
+                if (emp.siteLatitude != null) put("siteLatitude", emp.siteLatitude)
+                if (emp.siteLongitude != null) put("siteLongitude", emp.siteLongitude)
+                if (emp.siteRadiusMeter != null) put("siteRadiusMeter", emp.siteRadiusMeter)
                 put("attendanceCount", emp.attendanceCount)
                 put("password", emp.password ?: "")
             }
@@ -413,6 +496,9 @@ class AttendancePreferences(context: Context) {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
+                val siteLat = if (obj.has("siteLatitude")) obj.optDouble("siteLatitude") else null
+                val siteLng = if (obj.has("siteLongitude")) obj.optDouble("siteLongitude") else null
+                val siteRad = if (obj.has("siteRadiusMeter")) obj.optDouble("siteRadiusMeter") else null
                 list.add(
                     SheetEmployee(
                         idPegawai = obj.optString("idPegawai"),
@@ -420,8 +506,50 @@ class AttendancePreferences(context: Context) {
                         role = obj.optString("role"),
                         defaultShift = obj.optString("defaultShift"),
                         defaultLocation = obj.optString("defaultLocation"),
+                        idLokasi = obj.optString("idLokasi"),
+                        siteLatitude = siteLat,
+                        siteLongitude = siteLng,
+                        siteName = obj.optString("siteName").ifEmpty { null },
+                        siteRadiusMeter = siteRad,
                         attendanceCount = obj.optInt("attendanceCount"),
                         password = obj.optString("password").ifEmpty { null }
+                    )
+                )
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    // Cached Locations
+    fun saveLocations(locations: List<SiteLocation>) {
+        val arr = JSONArray()
+        for (loc in locations) {
+            val obj = JSONObject().apply {
+                put("idLokasi", loc.idLokasi)
+                put("namaLokasi", loc.namaLokasi)
+                if (loc.latitude != null) put("latitude", loc.latitude)
+                if (loc.longitude != null) put("longitude", loc.longitude)
+                if (loc.radiusMeter != null) put("radiusMeter", loc.radiusMeter)
+            }
+            arr.put(obj)
+        }
+        prefs.edit().putString(KEY_LOCATIONS_JSON, arr.toString()).apply()
+    }
+
+    fun loadCachedLocations(): List<SiteLocation> {
+        val raw = prefs.getString(KEY_LOCATIONS_JSON, null) ?: return emptyList()
+        val list = mutableListOf<SiteLocation>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    SiteLocation(
+                        idLokasi = obj.optString("idLokasi"),
+                        namaLokasi = obj.optString("namaLokasi"),
+                        latitude = if (obj.has("latitude")) obj.optDouble("latitude") else null,
+                        longitude = if (obj.has("longitude")) obj.optDouble("longitude") else null,
+                        radiusMeter = if (obj.has("radiusMeter")) obj.optDouble("radiusMeter") else null
                     )
                 )
             }

@@ -24,9 +24,11 @@ import com.example.data.model.AttendanceLogEntry
 
 @Composable
 fun AttendanceHistoryDialog(
+    employeeId: String,
     historyList: List<AttendanceLogEntry>,
     onDismiss: () -> Unit
 ) {
+    val userLogs = historyList.filter { it.idPegawai.equals(employeeId, ignoreCase = true) }
     Dialog(onDismissRequest = onDismiss) {
         Card(
             shape = RoundedCornerShape(20.dp),
@@ -77,7 +79,7 @@ fun AttendanceHistoryDialog(
                 HorizontalDivider(color = Color(0xFFE2E8F0))
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (historyList.isEmpty()) {
+                if (userLogs.isEmpty()) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -97,7 +99,7 @@ fun AttendanceHistoryDialog(
                             .weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(historyList) { entry ->
+                        items(userLogs) { entry ->
                             Surface(
                                 color = Color(0xFFF8FAFC),
                                 shape = RoundedCornerShape(12.dp),

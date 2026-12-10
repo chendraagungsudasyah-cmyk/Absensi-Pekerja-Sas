@@ -62,6 +62,7 @@ fun VehiclePatrolScreen(
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Patroli Kendaraan",
+            profilePhotoBase64 = uiState.profilePhotoBase64,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
         )

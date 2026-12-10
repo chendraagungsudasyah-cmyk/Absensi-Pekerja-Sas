@@ -67,6 +67,7 @@ fun LeaveScreen(
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Pengajuan Cuti",
+            profilePhotoBase64 = uiState.profilePhotoBase64,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
         )

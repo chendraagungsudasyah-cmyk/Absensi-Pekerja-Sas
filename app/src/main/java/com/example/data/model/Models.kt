@@ -22,8 +22,16 @@ data class RuntimeServerConfig(
     val targetLng: Double = 112.741040,
     val maxRadiusMeter: Double = 100.0,
     val gasWebAppUrl: String = "https://script.google.com/macros/s/AKfycby_f5s1Pc8Wdy1mWB45zweYKk7QTm3hylYblNniaaNRLu-YdwUv-61OYDQkcP3HXnHd/exec",
-    val googleSheetCsvUrl: String = "",
+    val googleSheetCsvUrl: String = com.example.data.config.AttendanceConfig.DEFAULT_GOOGLE_SHEET_CSV_URL,
     val hasCustomLocationOverride: Boolean = false
+)
+
+data class SiteLocation(
+    val idLokasi: String,
+    val namaLokasi: String,
+    val latitude: Double? = null,
+    val longitude: Double? = null,
+    val radiusMeter: Double? = null
 )
 
 data class SheetEmployee(
@@ -31,7 +39,8 @@ data class SheetEmployee(
     val nama: String,
     val role: String = "Petugas",
     val defaultShift: String = "pagi",
-    val defaultLocation: String = "Pos Masuk",
+    val defaultLocation: String = "",
+    val idLokasi: String = "",
     val siteLatitude: Double? = null,
     val siteLongitude: Double? = null,
     val siteName: String? = null,

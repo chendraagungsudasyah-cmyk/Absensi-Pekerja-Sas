@@ -17,6 +17,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.*
-import com.example.data.util.Haversine
 import com.example.ui.components.CameraSelfieView
 import com.example.ui.components.WorkerTopHeader
 import com.example.ui.viewmodel.AttendanceScreenUiState
@@ -52,6 +53,7 @@ fun AttendanceScreen(
     onRetakeSelfie: () -> Unit,
     onSubmitAttendance: () -> Unit,
     onRefreshLocation: () -> Unit,
+    onRefreshAttendance: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
@@ -63,6 +65,7 @@ fun AttendanceScreen(
                 uiState = uiState,
                 onStartAttendanceFlow = onStartAttendanceFlow,
                 onRefreshLocation = onRefreshLocation,
+                onRefreshAttendance = onRefreshAttendance,
                 onOpenHistory = onOpenHistory,
                 onOpenSettings = onOpenSettings,
                 onLogout = onLogout
@@ -98,12 +101,14 @@ fun AttendanceScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttendanceHomeView(
     modifier: Modifier = Modifier,
     uiState: AttendanceScreenUiState,
     onStartAttendanceFlow: (String) -> Unit,
     onRefreshLocation: () -> Unit,
+    onRefreshAttendance: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit,
     onLogout: () -> Unit
@@ -132,22 +137,35 @@ private fun AttendanceHomeView(
         }
     }
 
-    // Today's stats calculation
-    val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-    val todayLogs = uiState.attendanceHistory.filter { it.dateKey.contains(todayDateKey) || it.dateKey.startsWith("9/") || it.dateKey.startsWith("10/") }
+    // Today's stats calculation from sheet Absensi for current employee
+    val todayDateStr = remember(currentTime) {
+        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    }
+    val userLogs = uiState.attendanceHistory.filter { it.idPegawai.equals(uiState.employeeId, ignoreCase = true) }
+    val todayLogs = userLogs.filter { it.dateKey == todayDateStr }
     val masukEntry = todayLogs.find { it.jenisAbsen.equals("Masuk", ignoreCase = true) }
     val pulangEntry = todayLogs.find { it.jenisAbsen.equals("Pulang", ignoreCase = true) }
+    val selectedMasukShift = masukEntry?.shift?.trim()?.takeIf { it.isNotEmpty() }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+    val pullRefreshState = rememberPullToRefreshState()
+
+    PullToRefreshBox(
+        isRefreshing = uiState.isSyncing,
+        onRefresh = onRefreshAttendance,
+        state = pullRefreshState,
+        modifier = modifier.fillMaxSize()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Transparent)
+        ) {
         WorkerTopHeader(
             workerName = uiState.nama,
             workerRole = uiState.role,
             employeeId = uiState.employeeId,
             pageTitle = "Absensi",
+            profilePhotoBase64 = uiState.profilePhotoBase64,
             onOpenHistory = onOpenHistory,
             onOpenSettings = onOpenSettings,
             onLogout = onLogout
@@ -191,6 +209,26 @@ private fun AttendanceHomeView(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    val shiftLokasiDisplay = when {
+                        uiState.idLokasi.isNotBlank() && uiState.lokasiKeterangan.isNotBlank() &&
+                            !uiState.lokasiKeterangan.equals(uiState.idLokasi, ignoreCase = true) ->
+                            "${uiState.idLokasi} • ${uiState.lokasiKeterangan}"
+                        uiState.lokasiKeterangan.isNotBlank() -> uiState.lokasiKeterangan
+                        uiState.idLokasi.isNotBlank() -> uiState.idLokasi
+                        else -> "-"
+                    }
+
+                    val hasMasukShift = selectedMasukShift != null
+                    val badgeText = if (hasMasukShift) {
+                        if (shiftLokasiDisplay != "-") {
+                            "Shift: ${selectedMasukShift!!.uppercase()} • $shiftLokasiDisplay"
+                        } else {
+                            "Shift: ${selectedMasukShift!!.uppercase()}"
+                        }
+                    } else {
+                        shiftLokasiDisplay
+                    }
+
                     Surface(
                         color = Color(0xFFE6F2FC),
                         shape = RoundedCornerShape(12.dp)
@@ -199,10 +237,15 @@ private fun AttendanceHomeView(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Schedule, contentDescription = null, tint = Color(0xFF015AAA), modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = if (hasMasukShift) Icons.Default.Schedule else Icons.Default.Place,
+                                contentDescription = null,
+                                tint = Color(0xFF015AAA),
+                                modifier = Modifier.size(16.dp)
+                            )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Shift Aktif: ${uiState.shift.uppercase()} • ${uiState.lokasiKeterangan}",
+                                text = badgeText,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF003B73)
@@ -211,18 +254,6 @@ private fun AttendanceHomeView(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Live Location Status Card
-            LocationStatusCard(
-                gpsState = uiState.gpsState,
-                targetLat = uiState.runtimeConfig.targetLat,
-                targetLng = uiState.runtimeConfig.targetLng,
-                maxRadius = uiState.runtimeConfig.maxRadiusMeter,
-                isRadiusExempt = uiState.isRadiusExempt,
-                onRefreshLocation = onRefreshLocation
-            )
 
             Spacer(modifier = Modifier.height(20.dp))
 
@@ -334,7 +365,11 @@ private fun AttendanceHomeView(
                                 color = if (masukEntry != null) Color(0xFF16A34A) else Color(0xFF0F172A)
                             )
                             Text(
-                                text = masukEntry?.lokasiKeterangan ?: "Belum absen",
+                                text = if (masukEntry != null) {
+                                    if (masukEntry.shift.isNotBlank()) "${masukEntry.shift.uppercase()} • ${masukEntry.lokasiKeterangan.ifEmpty { "-" }}" else masukEntry.lokasiKeterangan.ifEmpty { "Masuk" }
+                                } else {
+                                    "Belum absen"
+                                },
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 maxLines = 1,
@@ -368,7 +403,11 @@ private fun AttendanceHomeView(
                                 color = if (pulangEntry != null) Color(0xFF015AAA) else Color(0xFF0F172A)
                             )
                             Text(
-                                text = pulangEntry?.lokasiKeterangan ?: "Belum absen",
+                                text = if (pulangEntry != null) {
+                                    if (pulangEntry.shift.isNotBlank()) "${pulangEntry.shift.uppercase()} • ${pulangEntry.lokasiKeterangan.ifEmpty { "-" }}" else pulangEntry.lokasiKeterangan.ifEmpty { "Pulang" }
+                                } else {
+                                    "Belum absen"
+                                },
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 maxLines = 1,
@@ -379,7 +418,7 @@ private fun AttendanceHomeView(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(18.dp))
 
             // Recent Logs List Section
             Row(
@@ -394,7 +433,7 @@ private fun AttendanceHomeView(
                     color = Color(0xFF0F172A)
                 )
                 Text(
-                    text = "${uiState.attendanceHistory.size} Catatan",
+                    text = "${userLogs.size} Catatan",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = Color(0xFF64748B)
@@ -403,7 +442,7 @@ private fun AttendanceHomeView(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            if (uiState.attendanceHistory.isEmpty()) {
+            if (userLogs.isEmpty()) {
                 Surface(
                     color = Color.White,
                     shape = RoundedCornerShape(16.dp),
@@ -420,7 +459,7 @@ private fun AttendanceHomeView(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (entry in uiState.attendanceHistory.take(10)) {
+                    for (entry in userLogs.take(10)) {
                         AttendanceLogItem(entry = entry)
                     }
                 }
@@ -428,143 +467,8 @@ private fun AttendanceHomeView(
         }
     }
 }
-
-@Composable
-private fun LocationStatusCard(
-    gpsState: GpsUiState,
-    targetLat: Double,
-    targetLng: Double,
-    maxRadius: Double,
-    isRadiusExempt: Boolean,
-    onRefreshLocation: () -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = Color.White),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
-        Column(modifier = Modifier.padding(16.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.Default.Place,
-                        contentDescription = null,
-                        tint = Color(0xFF015AAA),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "Validasi Lokasi Kerja",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFF0F172A)
-                    )
-                }
-
-                IconButton(
-                    onClick = onRefreshLocation,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("refresh_location_button")
-                ) {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "Refresh GPS",
-                        tint = Color(0xFF015AAA),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            when (gpsState) {
-                is GpsUiState.Loading -> {
-                    Row(
-                        modifier = Modifier.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CircularProgressIndicator(
-                            color = Color(0xFF015AAA),
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Memperbarui sinyal GPS...", fontSize = 12.sp, color = Color(0xFF64748B))
-                    }
-                }
-                is GpsUiState.PermissionRequired -> {
-                    Surface(
-                        color = Color(0xFFFEF3C7),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = Color(0xFFD97706), modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Izin lokasi diperlukan untuk menghitung jarak.",
-                                fontSize = 12.sp,
-                                color = Color(0xFF92400E)
-                            )
-                        }
-                    }
-                }
-                is GpsUiState.Error -> {
-                    Text(
-                        text = "GPS Error: ${gpsState.message}",
-                        fontSize = 12.sp,
-                        color = Color(0xFFDC2626)
-                    )
-                }
-                is GpsUiState.Available -> {
-                    val isWithin = isRadiusExempt || gpsState.isWithinRadius
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = "Koordinat: ${String.format(Locale.US, "%.5f", gpsState.latitude)}, ${String.format(Locale.US, "%.5f", gpsState.longitude)}",
-                                fontSize = 12.sp,
-                                fontFamily = FontFamily.Monospace,
-                                color = Color(0xFF334155)
-                            )
-                            Text(
-                                text = "Jarak ke Kantor: ${Haversine.formatDistance(gpsState.distanceMeters)} (Maks ${maxRadius.toInt()}m)",
-                                fontSize = 12.sp,
-                                color = Color(0xFF64748B)
-                            )
-                        }
-
-                        // Status Badge
-                        Surface(
-                            color = if (isWithin) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
-                            shape = RoundedCornerShape(8.dp)
-                        ) {
-                            Text(
-                                text = if (isRadiusExempt) "Mode Mobile (SPV)" else if (isWithin) "Dalam Radius" else "Di Luar Radius",
-                                color = if (isWithin) Color(0xFF166534) else Color(0xFF92400E),
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
+
 
 @Composable
 private fun AttendanceLocationCheckView(
@@ -579,7 +483,7 @@ private fun AttendanceLocationCheckView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -601,7 +505,7 @@ private fun AttendanceLocationCheckView(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Langkah 1 dari 3: Cek Lokasi & Shift",
+                        text = "Langkah 1 dari 3: Pilih Shift & Lokasi",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF015AAA)
@@ -622,18 +526,6 @@ private fun AttendanceLocationCheckView(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            // Location Status
-            LocationStatusCard(
-                gpsState = uiState.gpsState,
-                targetLat = uiState.runtimeConfig.targetLat,
-                targetLng = uiState.runtimeConfig.targetLng,
-                maxRadius = uiState.runtimeConfig.maxRadiusMeter,
-                isRadiusExempt = uiState.isRadiusExempt,
-                onRefreshLocation = onRefreshLocation
-            )
-
-            Spacer(modifier = Modifier.height(20.dp))
-
             // Shift Selector
             Text(
                 text = "Pilih Jadwal Shift",
@@ -666,33 +558,84 @@ private fun AttendanceLocationCheckView(
 
             Spacer(modifier = Modifier.height(20.dp))
 
-            // Guard Post Selector
+            // Work Location Selector from Users / Lokasi database
             Text(
-                text = "Pilih Pos Jaga / Penempatan",
+                text = "Lokasi Kerja Petugas",
                 fontSize = 14.sp,
                 fontWeight = FontWeight.Bold,
                 color = Color(0xFF0F172A)
             )
             Spacer(modifier = Modifier.height(8.dp))
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(AttendanceConfig.guardPostPresets) { post ->
-                    val isSelected = uiState.lokasiKeterangan.equals(post, ignoreCase = true)
-                    Surface(
-                        color = if (isSelected) Color(0xFF0EA5E9) else Color.White,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFF0EA5E9) else Color(0xFFCBD5E1)),
-                        modifier = Modifier.clickable { onGuardPostChange(post) }
-                    ) {
-                        Text(
-                            text = post,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else Color(0xFF334155),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
+            val userLocationOptions = remember(
+                uiState.matchedEmployee,
+                uiState.idLokasi,
+                uiState.lokasiKeterangan,
+                uiState.siteLocations,
+                uiState.sheetEmployees
+            ) {
+                val combined = mutableListOf<Pair<String, String>>() // idLokasi to namaLokasi
+                val matchedEmp = uiState.matchedEmployee
+                if (matchedEmp != null) {
+                    val empLocName = matchedEmp.siteName?.ifBlank { null }
+                        ?: matchedEmp.defaultLocation.ifBlank { null }
+                        ?: matchedEmp.idLokasi.ifBlank { null }
+                    if (empLocName != null) {
+                        combined.add(matchedEmp.idLokasi to empLocName)
                     }
                 }
+                if (uiState.lokasiKeterangan.isNotBlank()) {
+                    combined.add(uiState.idLokasi to uiState.lokasiKeterangan)
+                }
+                uiState.siteLocations.forEach { site ->
+                    if (site.namaLokasi.isNotBlank()) {
+                        combined.add(site.idLokasi to site.namaLokasi)
+                    }
+                }
+                uiState.sheetEmployees.forEach { emp ->
+                    val empLocName = emp.siteName?.ifBlank { null } ?: emp.defaultLocation.ifBlank { null }
+                    if (empLocName != null) {
+                        combined.add(emp.idLokasi to empLocName)
+                    }
+                }
+                combined
+                    .groupBy { it.second.lowercase() }
+                    .map { (_, entries) ->
+                        entries.firstOrNull { it.first.isNotBlank() } ?: entries.first()
+                    }
+            }
+
+            if (userLocationOptions.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(userLocationOptions) { (idLoc, locName) ->
+                        val isSelected = uiState.lokasiKeterangan.equals(locName, ignoreCase = true)
+                        val label = if (idLoc.isNotBlank() && !locName.equals(idLoc, ignoreCase = true)) {
+                            "$idLoc • $locName"
+                        } else {
+                            locName
+                        }
+                        Surface(
+                            color = if (isSelected) Color(0xFF0EA5E9) else Color.White,
+                            shape = RoundedCornerShape(10.dp),
+                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFF0EA5E9) else Color(0xFFCBD5E1)),
+                            modifier = Modifier.clickable { onGuardPostChange(locName) }
+                        ) {
+                            Text(
+                                text = label,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSelected) Color.White else Color(0xFF334155),
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Text(
+                    text = "Belum ada data lokasi kerja di sheet Users/Lokasi",
+                    fontSize = 12.sp,
+                    color = Color(0xFF64748B)
+                )
             }
 
             Spacer(modifier = Modifier.height(32.dp))
@@ -735,7 +678,7 @@ private fun AttendanceConfirmSaveView(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(Color.Transparent)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -813,10 +756,18 @@ private fun AttendanceConfirmSaveView(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    val confirmLokasiDisplay = when {
+                        uiState.idLokasi.isNotBlank() && uiState.lokasiKeterangan.isNotBlank() &&
+                            !uiState.lokasiKeterangan.equals(uiState.idLokasi, ignoreCase = true) ->
+                            "${uiState.idLokasi} • ${uiState.lokasiKeterangan}"
+                        uiState.lokasiKeterangan.isNotBlank() -> uiState.lokasiKeterangan
+                        uiState.idLokasi.isNotBlank() -> uiState.idLokasi
+                        else -> "-"
+                    }
                     SummaryRow("Petugas", "${uiState.nama} (${uiState.employeeId})")
                     SummaryRow("Jenis Absen", uiState.jenisAbsen)
                     SummaryRow("Shift Kerja", uiState.shift.uppercase())
-                    SummaryRow("Pos Jaga", uiState.lokasiKeterangan)
+                    SummaryRow("Lokasi Kerja", confirmLokasiDisplay)
                     SummaryRow("Waktu & Tanggal", selfie?.timestampLabel ?: "-")
                     SummaryRow("Koordinat", selfie?.coordinateLabel ?: "-")
                 }

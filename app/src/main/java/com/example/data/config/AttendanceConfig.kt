@@ -6,6 +6,8 @@ object AttendanceConfig {
     const val MAX_RADIUS_METER = 100.0
     const val GAS_DEPLOYMENT_ID = "AKfycby_f5s1Pc8Wdy1mWB45zweYKk7QTm3hylYblNniaaNRLu-YdwUv-61OYDQkcP3HXnHd"
     const val GAS_WEB_APP_URL = "https://script.google.com/macros/s/$GAS_DEPLOYMENT_ID/exec"
+    const val DEFAULT_SPREADSHEET_ID = "1QvGqORvwZMhVD_jKPe4-JcemvmHRJFOtsQIWoP5lcCY"
+    const val DEFAULT_GOOGLE_SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/1QvGqORvwZMhVD_jKPe4-JcemvmHRJFOtsQIWoP5lcCY/gviz/tq?tqx=out:csv&sheet=Users"
     const val OVERTIME_DRIVE_FOLDER_ID = "19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw"
     const val OVERTIME_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw?usp=drive_link"
 
@@ -25,8 +27,6 @@ object AttendanceConfig {
     )
 
     val guardPostPresets = listOf(
-        "Pos Masuk",
-        "Pos Keluar",
         "Management Office",
         "Besmen",
         "Mobile"
@@ -41,12 +41,6 @@ object AttendanceConfig {
     )
 
     val overtimeLocations = listOf(
-        "Pos Masuk",
-        "Pos Keluar",
-        "Pos Keluar Plaza BRI",
-        "Pos 3",
-        "Pos 4 Mobile",
-        "Pos Parkir Basement",
         "Management Office",
         "Parking Building",
         "Posko",
@@ -58,7 +52,7 @@ object AttendanceConfig {
         "Area Parkir Motor",
         "Besmen B1 / B2",
         "Perimeter Luar",
-        "Pos Masuk - Pos Keluar"
+        "Area Operasional"
     )
 
     val vehicleTypes = listOf(
@@ -124,6 +118,57 @@ object AttendanceConfig {
         return clean
     }
 
+    fun extractSpreadsheetId(raw: String): String? {
+        val clean = raw.trim()
+        val regex = Regex("docs\\.google\\.com/spreadsheets/d/(?!e/)([a-zA-Z0-9_-]+)")
+        val urlMatch = regex.find(clean)?.groupValues?.getOrNull(1)
+        if (urlMatch != null) return urlMatch
+        if (!clean.contains('/') && !clean.contains(' ') && Regex("^[a-zA-Z0-9_-]{10,}$").matches(clean)) {
+            return clean
+        }
+        return null
+    }
+
+    fun deriveUsersSheetCsvUrl(raw: String): String? {
+        val sheetId = extractSpreadsheetId(raw) ?: return null
+        return "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Users"
+    }
+
+    fun deriveUsersSheetCsvUrls(raw: String): List<String> {
+        val sheetId = extractSpreadsheetId(raw) ?: return emptyList()
+        return listOf(
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Users",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=User",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Petugas",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Pegawai",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Data%20Petugas",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Data%20Users",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Karyawan"
+        )
+    }
+
+    fun deriveLocationsSheetCsvUrls(raw: String): List<String> {
+        val sheetId = extractSpreadsheetId(raw) ?: return emptyList()
+        return listOf(
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Lokasi",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Lokasi%20Kerja",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Master%20Lokasi",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Data%20Lokasi",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Locations",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Sites",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Pos"
+        )
+    }
+
+    fun deriveAbsensiSheetCsvUrls(raw: String): List<String> {
+        val sheetId = extractSpreadsheetId(raw) ?: return emptyList()
+        return listOf(
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Absensi",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Absen",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Sheet1"
+        )
+    }
+
     fun normalizeGoogleSheetCsvUrl(raw: String): String {
         val clean = raw.trim()
         if (clean.isEmpty()) return ""
@@ -131,10 +176,8 @@ object AttendanceConfig {
         if (lower.contains("/export") || lower.contains("/gviz/tq") || lower.contains("output=csv") || lower.contains("/pub?")) {
             return clean
         }
-        val regex = Regex("docs\\.google\\.com/spreadsheets/d/(?!e/)([a-zA-Z0-9_-]+)")
-        val match = regex.find(clean)
-        if (match != null) {
-            val sheetId = match.groupValues[1]
+        val sheetId = extractSpreadsheetId(clean)
+        if (sheetId != null) {
             val gidMatch = Regex("[?#&]gid=([0-9]+)").find(clean)
             val explicitGid = gidMatch?.groupValues?.get(1)
             if (explicitGid != null && explicitGid != "0") {

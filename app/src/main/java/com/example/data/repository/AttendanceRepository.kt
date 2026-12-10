@@ -3,12 +3,19 @@ package com.example.data.repository
 import android.content.Context
 import com.example.data.config.AttendanceConfig
 import com.example.data.local.AttendancePreferences
+import com.example.data.local.db.AbsensiDao
+import com.example.data.local.db.AbsensiDatabase
+import com.example.data.local.db.AttendanceLogEntity
+import com.example.data.local.db.EmployeeEntity
+import com.example.data.local.db.SiteLocationEntity
 import com.example.data.location.LocationTracker
 import com.example.data.model.*
 import com.example.data.remote.GasAttendanceApi
 import com.example.data.remote.GasSubmitResult
 import com.example.data.util.CsvParser
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -16,60 +23,270 @@ class AttendanceRepository(
     private val context: Context,
     private val preferences: AttendancePreferences = AttendancePreferences(context),
     private val api: GasAttendanceApi = GasAttendanceApi(),
-    private val locationTracker: LocationTracker = LocationTracker(context)
+    private val locationTracker: LocationTracker = LocationTracker(context),
+    private val database: AbsensiDatabase = AbsensiDatabase.getInstance(context)
 ) {
-    suspend fun loadInitialEmployees(): List<SheetEmployee> = withContext(Dispatchers.IO) {
-        val cached = preferences.loadCachedEmployees()
-        if (cached.isNotEmpty()) return@withContext cached
+    private val dao: AbsensiDao = database.absensiDao()
+    private val seedMutex = Mutex()
 
-        // Read from assets/absensi_sas.csv
-        try {
-            context.assets.open("absensi_sas.csv").use { stream ->
-                val text = CsvParser.readStreamToString(stream)
-                val parsed = CsvParser.parseEmployees(text)
-                if (parsed.isNotEmpty()) {
-                    preferences.saveEmployees(parsed)
-                    return@withContext parsed
-                }
-            }
-        } catch (_: Exception) {}
-
-        // Fallback default employees if asset missing
-        listOf(
-            SheetEmployee("SAS001", "CHENDRA AGUNG SUDASYAH", "Petugas", "shift1019", "Management Office"),
-            SheetEmployee("SAS002", "MEDITYA DWI R.", "Petugas", "shift0716", "Manajemen office"),
-            SheetEmployee("SAS003", "DIAN SAPUTRA", "Petugas", "sore", "Pos masuk"),
-            SheetEmployee("SAS004", "SUSILO", "Petugas", "pagi", "Pos Keluar P2"),
-            SheetEmployee("SAS005", "BHIMA ANANTA W.", "Petugas", "malam", "Pos keluar plaza BRI")
+    private suspend fun ensureAssetDatabaseSeeded() = seedMutex.withLock {
+        val defaultList = listOf(
+            SheetEmployee("SAS001", "CHENDRA AGUNG SUDASYAH", "SPV", "shift1019", "Management Office", siteName = "Management Office", siteLatitude = -7.272780, siteLongitude = 112.741040),
+            SheetEmployee("SAS002", "MEDITYA DWI R.", "Team Leader", "shift0716", "Manajemen office", siteName = "Manajemen office", siteLatitude = -7.272780, siteLongitude = 112.741040),
+            SheetEmployee("SAS003", "DIAN SAPUTRA", "Petugas", "sore", "Pos masuk", siteName = "Pos masuk", siteLatitude = -7.272780, siteLongitude = 112.741040),
+            SheetEmployee("SAS004", "SUSILO", "Petugas", "pagi", "Management room", siteName = "Management room", siteLatitude = -7.272780, siteLongitude = 112.741040),
+            SheetEmployee("SAS005", "BHIMA ANANTA W.", "Petugas", "pagi", "Pos keluar plaza BRI", siteName = "Pos keluar plaza BRI", siteLatitude = -7.272780, siteLongitude = 112.741040)
         )
+
+        val csvText = try {
+            context.assets.open("absensi_sas.csv").use { stream ->
+                CsvParser.readStreamToString(stream)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+
+        val currentSig = if (csvText.isNotEmpty()) "${csvText.length}:${csvText.hashCode()}" else ""
+        val existingEmployees = dao.getAllEmployees()
+        val existingLogCount = dao.countAttendanceLogs()
+        val needsReseed = (currentSig.isNotEmpty() && preferences.csvDatabaseSignature != currentSig) ||
+            existingEmployees.isEmpty() ||
+            existingLogCount == 0
+
+        if (!needsReseed) return@withLock
+
+        val parsedEmployees = if (csvText.isNotEmpty()) CsvParser.parseEmployees(csvText) else emptyList()
+        val parsedLogs = if (csvText.isNotEmpty()) CsvParser.parseAttendanceLogs(csvText) else emptyList()
+
+        val map = (if (parsedEmployees.isNotEmpty()) parsedEmployees else defaultList)
+            .associateBy { it.idPegawai.uppercase() }
+            .toMutableMap()
+        for (def in defaultList) {
+            if (!map.containsKey(def.idPegawai.uppercase())) {
+                map[def.idPegawai.uppercase()] = def
+            }
+        }
+
+        var locations = dao.getAllLocations().map { it.toModel() }
+            .ifEmpty { preferences.loadCachedLocations() }
+        if (locations.isEmpty()) {
+            locations = CsvParser.inferLocationsFromEmployees(map.values.toList())
+        }
+        if (locations.isNotEmpty()) {
+            dao.replaceLocations(locations.map { SiteLocationEntity.fromModel(it) })
+            preferences.saveLocations(locations)
+        }
+
+        val resolvedEmployees = CsvParser.resolveEmployeeLocations(
+            map.values.sortedBy { it.idPegawai },
+            locations
+        )
+        dao.replaceEmployees(resolvedEmployees.map { EmployeeEntity.fromModel(it) })
+        preferences.saveEmployees(resolvedEmployees)
+
+        // Preserve any user-submitted logs stored in SharedPreferences before migrating into Room
+        val legacyLocalLogs = preferences.loadAttendanceHistory()
+            .filter { !it.id.startsWith("csv_") && !it.id.startsWith("log_") || it.serverMessage.isNotBlank() }
+        if (legacyLocalLogs.isNotEmpty()) {
+            dao.insertAttendanceLogs(
+                legacyLocalLogs.map { log ->
+                    AttendanceLogEntity.fromModel(
+                        entry = log,
+                        sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                        isUserSubmitted = true
+                    )
+                }
+            )
+        }
+
+        if (parsedLogs.isNotEmpty()) {
+            dao.replaceSyncedAttendanceLogs(
+                parsedLogs.map { log ->
+                    AttendanceLogEntity.fromModel(
+                        entry = log,
+                        sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                        isUserSubmitted = false
+                    )
+                }
+            )
+        }
+
+        if (currentSig.isNotEmpty()) {
+            preferences.csvDatabaseSignature = currentSig
+        }
+    }
+
+    suspend fun loadInitialLocations(): List<SiteLocation> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        dao.getAllLocations().map { it.toModel() }
+            .ifEmpty { preferences.loadCachedLocations() }
+    }
+
+    suspend fun loadInitialEmployees(): List<SheetEmployee> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        dao.getAllEmployees().map { it.toModel() }
     }
 
     suspend fun loadInitialAttendanceHistory(): List<AttendanceLogEntry> = withContext(Dispatchers.IO) {
-        val local = preferences.loadAttendanceHistory()
-        if (local.isNotEmpty()) return@withContext local
+        ensureAssetDatabaseSeeded()
+        dao.getAllAttendanceLogs().map { it.toModel() }
+    }
 
-        // Load pre-bundled recent logs from CSV
-        try {
-            context.assets.open("absensi_sas.csv").use { stream ->
-                val text = CsvParser.readStreamToString(stream)
-                val parsed = CsvParser.parseAttendanceLogs(text)
-                if (parsed.isNotEmpty()) {
-                    return@withContext parsed.take(50)
+    suspend fun saveLocalAttendanceLog(entry: AttendanceLogEntry): List<AttendanceLogEntry> = withContext(Dispatchers.IO) {
+        preferences.saveAttendanceHistory(entry)
+        dao.insertAttendanceLog(
+            AttendanceLogEntity.fromModel(
+                entry = entry,
+                sortTimestamp = System.currentTimeMillis(),
+                isUserSubmitted = true
+            )
+        )
+        dao.getAllAttendanceLogs().map { it.toModel() }
+    }
+
+    suspend fun importCsvIntoDatabase(csvText: String): Result<Triple<List<SheetEmployee>, List<SiteLocation>, List<AttendanceLogEntry>>> =
+        withContext(Dispatchers.IO) {
+            val cleanText = csvText.trim()
+            if (cleanText.isEmpty()) {
+                return@withContext Result.failure(Exception("File CSV kosong."))
+            }
+
+            var existingLocations = dao.getAllLocations().map { it.toModel() }
+                .ifEmpty { preferences.loadCachedLocations() }
+            val parsedLocations = CsvParser.parseLocations(cleanText)
+            if (parsedLocations.isNotEmpty()) {
+                dao.replaceLocations(parsedLocations.map { SiteLocationEntity.fromModel(it) })
+                preferences.saveLocations(parsedLocations)
+                val emps = dao.getAllEmployees().map { it.toModel() }
+                val logs = dao.getAllAttendanceLogs().map { it.toModel() }
+                return@withContext Result.success(Triple(emps, parsedLocations, logs))
+            }
+
+            val parsedEmployees = CsvParser.parseEmployees(cleanText, existingLocations)
+            val parsedLogs = if (!CsvParser.isUsersSheet(cleanText)) {
+                CsvParser.parseAttendanceLogs(cleanText)
+            } else {
+                emptyList()
+            }
+
+            if (parsedEmployees.isEmpty() && parsedLogs.isEmpty()) {
+                return@withContext Result.failure(Exception("Format file CSV tidak dikenali."))
+            }
+
+            if (existingLocations.isEmpty() && parsedEmployees.isNotEmpty()) {
+                existingLocations = CsvParser.inferLocationsFromEmployees(parsedEmployees)
+                if (existingLocations.isNotEmpty()) {
+                    dao.replaceLocations(existingLocations.map { SiteLocationEntity.fromModel(it) })
+                    preferences.saveLocations(existingLocations)
                 }
             }
-        } catch (_: Exception) {}
-        emptyList()
+
+            val finalEmployees = if (parsedEmployees.isNotEmpty()) {
+                val resolved = CsvParser.resolveEmployeeLocations(parsedEmployees, existingLocations)
+                dao.replaceEmployees(resolved.map { EmployeeEntity.fromModel(it) })
+                preferences.saveEmployees(resolved)
+                resolved
+            } else {
+                dao.getAllEmployees().map { it.toModel() }
+            }
+
+            val finalLogs = if (parsedLogs.isNotEmpty()) {
+                dao.replaceSyncedAttendanceLogs(
+                    parsedLogs.map { log ->
+                        AttendanceLogEntity.fromModel(
+                            entry = log,
+                            sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                            isUserSubmitted = false
+                        )
+                    }
+                )
+                dao.getAllAttendanceLogs().map { it.toModel() }
+            } else {
+                dao.getAllAttendanceLogs().map { it.toModel() }
+            }
+
+            Result.success(Triple(finalEmployees, existingLocations, finalLogs))
+        }
+
+    private suspend fun fetchLocationsOnline(csvUrl: String, gasUrl: String): List<SiteLocation> {
+        val candidateUrls = AttendanceConfig.deriveLocationsSheetCsvUrls(csvUrl)
+        for (locUrl in candidateUrls) {
+            val res = api.fetchUrlText(locUrl)
+            if (res.isSuccess) {
+                val parsed = CsvParser.parseLocations(res.getOrThrow())
+                if (parsed.isNotEmpty()) {
+                    dao.replaceLocations(parsed.map { SiteLocationEntity.fromModel(it) })
+                    preferences.saveLocations(parsed)
+                    return parsed
+                }
+            }
+        }
+
+        val cleanGasUrl = AttendanceConfig.normalizeGasWebAppUrl(gasUrl)
+        if (cleanGasUrl.isNotEmpty() && cleanGasUrl.startsWith("http")) {
+            val gasCandidates = listOf(
+                "$cleanGasUrl?action=getLokasi&sheet=Lokasi",
+                "$cleanGasUrl?action=getLocations&sheet=Locations"
+            )
+            for (url in gasCandidates) {
+                val res = api.fetchUrlText(url)
+                if (res.isSuccess) {
+                    val parsed = CsvParser.parseLocations(res.getOrThrow())
+                    if (parsed.isNotEmpty()) {
+                        dao.replaceLocations(parsed.map { SiteLocationEntity.fromModel(it) })
+                        preferences.saveLocations(parsed)
+                        return parsed
+                    }
+                }
+            }
+        }
+
+        return dao.getAllLocations().map { it.toModel() }.ifEmpty { preferences.loadCachedLocations() }
     }
 
     suspend fun syncEmployeesOnline(csvUrl: String, gasUrl: String): Result<List<SheetEmployee>> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        val locations = fetchLocationsOnline(csvUrl, gasUrl)
         val cleanCsvUrl = AttendanceConfig.normalizeGoogleSheetCsvUrl(csvUrl)
+
         if (cleanCsvUrl.isNotEmpty() && cleanCsvUrl.startsWith("http")) {
             val res = api.fetchUrlText(cleanCsvUrl)
             if (res.isSuccess) {
-                val employees = CsvParser.parseEmployees(res.getOrThrow())
+                val primaryText = res.getOrThrow()
+                var employees = if (CsvParser.isUsersSheet(primaryText)) {
+                    CsvParser.parseEmployees(primaryText, locations)
+                } else {
+                    emptyList()
+                }
+
+                // If primary URL wasn't a Users sheet (e.g. linked to Absensi), try candidate Users sheet tabs
+                if (employees.isEmpty()) {
+                    for (userUrl in AttendanceConfig.deriveUsersSheetCsvUrls(csvUrl)) {
+                        if (userUrl.equals(cleanCsvUrl, ignoreCase = true)) continue
+                        val usersRes = api.fetchUrlText(userUrl)
+                        if (usersRes.isSuccess) {
+                            val uText = usersRes.getOrThrow()
+                            if (CsvParser.isUsersSheet(uText)) {
+                                val usersParsed = CsvParser.parseEmployees(uText, locations)
+                                if (usersParsed.isNotEmpty()) {
+                                    employees = usersParsed
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Fallback to parsing primary CSV (e.g. attendance log format)
+                if (employees.isEmpty()) {
+                    employees = CsvParser.parseEmployees(primaryText, locations)
+                }
+
                 if (employees.isNotEmpty()) {
-                    preferences.saveEmployees(employees)
-                    return@withContext Result.success(employees)
+                    val resolved = CsvParser.resolveEmployeeLocations(employees, locations)
+                    dao.replaceEmployees(resolved.map { EmployeeEntity.fromModel(it) })
+                    preferences.saveEmployees(resolved)
+                    return@withContext Result.success(resolved)
                 }
             }
         }
@@ -78,15 +295,72 @@ class AttendanceRepository(
         if (cleanGasUrl.isNotEmpty() && cleanGasUrl.startsWith("http")) {
             val res = api.fetchUrlText("$cleanGasUrl?action=getUsers&sheet=Users")
             if (res.isSuccess) {
-                val employees = CsvParser.parseEmployees(res.getOrThrow())
+                val employees = CsvParser.parseEmployees(res.getOrThrow(), locations)
                 if (employees.isNotEmpty()) {
-                    preferences.saveEmployees(employees)
-                    return@withContext Result.success(employees)
+                    val resolved = CsvParser.resolveEmployeeLocations(employees, locations)
+                    dao.replaceEmployees(resolved.map { EmployeeEntity.fromModel(it) })
+                    preferences.saveEmployees(resolved)
+                    return@withContext Result.success(resolved)
                 }
             }
         }
 
+        val localEmployees = dao.getAllEmployees().map { it.toModel() }
+        if (cleanCsvUrl.isEmpty() && localEmployees.isNotEmpty()) {
+            return@withContext Result.success(localEmployees)
+        }
+
         Result.failure(Exception("Gagal menyinkronkan data Google Sheet."))
+    }
+
+    suspend fun refreshAttendanceFromServer(csvUrl: String): Result<List<AttendanceLogEntry>> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        val cleanCsvUrl = AttendanceConfig.normalizeGoogleSheetCsvUrl(csvUrl)
+        if (cleanCsvUrl.isNotEmpty() && cleanCsvUrl.startsWith("http")) {
+            val res = api.fetchUrlText(cleanCsvUrl)
+            if (res.isSuccess) {
+                val primaryText = res.getOrThrow()
+                if (!CsvParser.isUsersSheet(primaryText)) {
+                    val parsed = CsvParser.parseAttendanceLogs(primaryText)
+                    if (parsed.isNotEmpty()) {
+                        dao.replaceSyncedAttendanceLogs(
+                            parsed.map { log ->
+                                AttendanceLogEntity.fromModel(
+                                    entry = log,
+                                    sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                                    isUserSubmitted = false
+                                )
+                            }
+                        )
+                        return@withContext Result.success(dao.getAllAttendanceLogs().map { it.toModel() })
+                    }
+                }
+            }
+            for (absensiUrl in AttendanceConfig.deriveAbsensiSheetCsvUrls(csvUrl)) {
+                val absRes = api.fetchUrlText(absensiUrl)
+                if (absRes.isSuccess) {
+                    val text = absRes.getOrThrow()
+                    if (!CsvParser.isUsersSheet(text)) {
+                        val parsed = CsvParser.parseAttendanceLogs(text)
+                        if (parsed.isNotEmpty()) {
+                            dao.replaceSyncedAttendanceLogs(
+                                parsed.map { log ->
+                                    AttendanceLogEntity.fromModel(
+                                        entry = log,
+                                        sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                                        isUserSubmitted = false
+                                    )
+                                }
+                            )
+                            return@withContext Result.success(dao.getAllAttendanceLogs().map { it.toModel() })
+                        }
+                    }
+                }
+            }
+            return@withContext Result.failure(Exception("Gagal mengambil data dari server."))
+        }
+
+        Result.success(dao.getAllAttendanceLogs().map { it.toModel() })
     }
 
     suspend fun updateLocation(

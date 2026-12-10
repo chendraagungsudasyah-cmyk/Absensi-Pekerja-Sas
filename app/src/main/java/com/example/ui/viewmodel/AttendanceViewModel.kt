@@ -1,18 +1,23 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.*
 import com.example.data.repository.AttendanceRepository
+import com.example.data.util.CsvParser
 import com.example.data.util.SelfieProcessor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -23,6 +28,7 @@ data class AttendanceScreenUiState(
     val role: String = "Petugas",
     val profilePhotoBase64: String? = null,
     val sheetEmployees: List<SheetEmployee> = emptyList(),
+    val siteLocations: List<SiteLocation> = emptyList(),
     val matchedEmployee: SheetEmployee? = null,
     val loginInputId: String = "",
     val loginInputPassword: String = "",
@@ -32,7 +38,8 @@ data class AttendanceScreenUiState(
     val attendanceStep: AttendanceStep = AttendanceStep.HOME,
     val jenisAbsen: String = "Masuk",
     val shift: String = "pagi",
-    val lokasiKeterangan: String = "Pos Masuk",
+    val idLokasi: String = "",
+    val lokasiKeterangan: String = "",
     val isRadiusExempt: Boolean = false,
     val gpsState: GpsUiState = GpsUiState.Loading,
     val capturedSelfie: CapturedSelfie? = null,
@@ -70,9 +77,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             val savedRole = prefs.employeeRole
             val savedShift = prefs.employeeShift
             val savedLocation = prefs.employeeLocation
-            val savedPhoto = prefs.profilePhotoBase64
+            val savedLocationId = prefs.employeeLocationId
+            val savedPhoto = if (savedId.isNotEmpty()) prefs.loadProfilePhoto(savedId) else prefs.profilePhotoBase64
 
             val employees = repository.loadInitialEmployees()
+            val locations = repository.loadInitialLocations()
             val history = repository.loadInitialAttendanceHistory()
             val overtime = prefs.loadOvertimeEntries()
             val leave = prefs.loadLeaveRequests()
@@ -81,6 +90,25 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             val matched = employees.find { it.idPegawai.equals(savedId, ignoreCase = true) }
             val effectiveName = if (savedName.isNotEmpty()) savedName else (matched?.nama ?: savedId)
             val effectiveRole = if (savedRole.isNotEmpty()) savedRole else (matched?.role ?: "Petugas")
+            val effectiveIdLokasi = matched?.idLokasi?.ifEmpty { savedLocationId } ?: savedLocationId
+            val effectiveLocation = resolveLocationNameFromId(
+                idLokasi = effectiveIdLokasi,
+                siteLocations = locations,
+                matchedEmployee = matched,
+                fallbackLocation = savedLocation
+            )
+
+            val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+            val todayMasuk = history.find {
+                it.idPegawai.equals(savedId, ignoreCase = true) &&
+                    it.dateKey == todayDateKey &&
+                    it.jenisAbsen.equals("Masuk", ignoreCase = true)
+            }
+            val initialShift = if (todayMasuk != null && todayMasuk.shift.isNotBlank()) {
+                todayMasuk.shift
+            } else {
+                savedShift
+            }
 
             _uiState.update {
                 it.copy(
@@ -88,11 +116,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     employeeId = savedId,
                     nama = effectiveName,
                     role = effectiveRole,
-                    shift = savedShift,
-                    lokasiKeterangan = savedLocation,
+                    shift = initialShift,
+                    idLokasi = effectiveIdLokasi,
+                    lokasiKeterangan = effectiveLocation,
                     profilePhotoBase64 = savedPhoto,
                     runtimeConfig = config,
                     sheetEmployees = employees,
+                    siteLocations = locations,
                     matchedEmployee = matched,
                     loginInputId = savedId,
                     attendanceHistory = history,
@@ -104,6 +134,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
             if (savedLoggedIn) {
                 refreshLocation()
+                syncEmployeesOnline()
+                refreshAttendanceFromServer()
+            } else if (config.googleSheetCsvUrl.isNotBlank()) {
+                syncEmployeesOnline()
             }
         }
     }
@@ -138,53 +172,85 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val employees = _uiState.value.sheetEmployees
-        val matched = employees.find { it.idPegawai.uppercase() == id }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoginLoading = true, loginError = null) }
 
-        if (matched == null) {
-            _uiState.update {
-                it.copy(loginError = "ID Pegawai \"$id\" tidak terdaftar di database.")
+            // Fetch and verify employee data from Google Sheet URL setting
+            val config = _uiState.value.runtimeConfig
+            val syncRes = repository.syncEmployeesOnline(config.googleSheetCsvUrl, config.gasWebAppUrl)
+            val employees = if (syncRes.isSuccess) {
+                syncRes.getOrThrow()
+            } else {
+                _uiState.value.sheetEmployees.ifEmpty { repository.loadInitialEmployees() }
             }
-            return
-        }
 
-        if (matched.password != null && matched.password.isNotEmpty()) {
-            if (pass.isEmpty()) {
-                _uiState.update { it.copy(loginError = "Password wajib diisi.") }
-                return
+            val matched = employees.find { it.idPegawai.uppercase() == id }
+
+            if (matched == null) {
+                _uiState.update {
+                    it.copy(
+                        isLoginLoading = false,
+                        sheetEmployees = employees,
+                        loginError = "ID Pegawai \"$id\" tidak terdaftar di Google Sheet."
+                    )
+                }
+                return@launch
             }
-            if (pass != matched.password) {
-                _uiState.update { it.copy(loginError = "Password tidak sesuai.") }
-                return
+
+            if (matched.password != null && matched.password.isNotEmpty()) {
+                if (pass.isEmpty()) {
+                    _uiState.update { it.copy(isLoginLoading = false, loginError = "Password wajib diisi.") }
+                    return@launch
+                }
+                if (pass != matched.password) {
+                    _uiState.update { it.copy(isLoginLoading = false, loginError = "Password tidak sesuai.") }
+                    return@launch
+                }
             }
-        }
 
-        val role = matched.role.ifEmpty { "Petugas" }
-        val shift = matched.defaultShift.ifEmpty { "pagi" }
-        val location = matched.defaultLocation.ifEmpty { "Pos Masuk" }
-
-        prefs.isLoggedIn = true
-        prefs.employeeId = matched.idPegawai
-        prefs.employeeName = matched.nama
-        prefs.employeeRole = role
-        prefs.employeeShift = shift
-        prefs.employeeLocation = location
-
-        _uiState.update {
-            it.copy(
-                isLoggedIn = true,
-                employeeId = matched.idPegawai,
-                nama = matched.nama,
-                role = role,
-                shift = shift,
-                lokasiKeterangan = location,
-                matchedEmployee = matched,
-                loginError = null,
-                loginInputPassword = ""
+            val locations = repository.loadInitialLocations()
+            val effectiveName = matched.nama.ifEmpty { matched.idPegawai }
+            val role = matched.role.ifEmpty { "Petugas" }
+            val shift = matched.defaultShift.ifEmpty { "pagi" }
+            val idLokasi = matched.idLokasi
+            val location = resolveLocationNameFromId(
+                idLokasi = idLokasi,
+                siteLocations = locations,
+                matchedEmployee = matched
             )
-        }
 
-        refreshLocation()
+            val userPhoto = prefs.loadProfilePhoto(matched.idPegawai)
+            prefs.isLoggedIn = true
+            prefs.employeeId = matched.idPegawai
+            prefs.employeeName = effectiveName
+            prefs.employeeRole = role
+            prefs.employeeShift = shift
+            prefs.employeeLocationId = idLokasi
+            prefs.employeeLocation = location
+            prefs.profilePhotoBase64 = userPhoto
+
+            _uiState.update {
+                it.copy(
+                    isLoggedIn = true,
+                    isLoginLoading = false,
+                    employeeId = matched.idPegawai,
+                    nama = effectiveName,
+                    role = role,
+                    shift = shift,
+                    idLokasi = idLokasi,
+                    lokasiKeterangan = location,
+                    profilePhotoBase64 = userPhoto,
+                    isRadiusExempt = AttendanceConfig.isRadiusExempt(role, shift),
+                    sheetEmployees = employees,
+                    siteLocations = locations,
+                    matchedEmployee = matched,
+                    loginError = null,
+                    loginInputPassword = ""
+                )
+            }
+
+            refreshLocation()
+        }
     }
 
     fun logout() {
@@ -192,6 +258,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         _uiState.update {
             it.copy(
                 isLoggedIn = false,
+                profilePhotoBase64 = null,
                 attendanceStep = AttendanceStep.HOME,
                 currentTab = AppTab.ATTENDANCE
             )
@@ -200,19 +267,37 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectTab(tab: AppTab) {
         _uiState.update { it.copy(currentTab = tab) }
-        if (tab == AppTab.ATTENDANCE || tab == AppTab.OVERTIME || tab == AppTab.PATROL) {
+        if (tab == AppTab.ATTENDANCE) {
+            refreshLocation()
+            refreshAttendanceFromServer()
+        } else if (tab == AppTab.OVERTIME || tab == AppTab.PATROL) {
             refreshLocation()
         }
     }
 
     fun startAttendanceFlow(jenisAbsen: String) {
         val role = _uiState.value.role
-        val shift = _uiState.value.shift
-        val isExempt = AttendanceConfig.isRadiusExempt(role, shift)
+        val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val todayMasuk = _uiState.value.attendanceHistory.find {
+            it.idPegawai.equals(_uiState.value.employeeId, ignoreCase = true) &&
+                it.dateKey == todayDateKey &&
+                it.jenisAbsen.equals("Masuk", ignoreCase = true)
+        }
+
+        val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayMasuk != null && todayMasuk.shift.isNotBlank()) {
+            todayMasuk.shift
+        } else if (_uiState.value.shift.isNotBlank()) {
+            _uiState.value.shift
+        } else {
+            _uiState.value.matchedEmployee?.defaultShift?.ifBlank { "pagi" } ?: "pagi"
+        }
+
+        val isExempt = AttendanceConfig.isRadiusExempt(role, effectiveShift)
 
         _uiState.update {
             it.copy(
                 jenisAbsen = jenisAbsen,
+                shift = effectiveShift,
                 isRadiusExempt = isExempt,
                 attendanceStep = AttendanceStep.CHECK_LOCATION
             )
@@ -248,8 +333,18 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onGuardPostChange(post: String) {
+        val state = _uiState.value
+        val matchedSite = state.siteLocations.find { it.namaLokasi.equals(post, ignoreCase = true) }
+        val matchedEmp = state.sheetEmployees.find {
+            (it.siteName?.ifEmpty { null } ?: it.defaultLocation).equals(post, ignoreCase = true) ||
+                it.idLokasi.equals(post, ignoreCase = true)
+        }
+        val resolvedIdLokasi = matchedSite?.idLokasi?.ifEmpty { null }
+            ?: matchedEmp?.idLokasi?.ifEmpty { null }
+            ?: state.idLokasi
         prefs.employeeLocation = post
-        _uiState.update { it.copy(lokasiKeterangan = post) }
+        prefs.employeeLocationId = resolvedIdLokasi
+        _uiState.update { it.copy(lokasiKeterangan = post, idLokasi = resolvedIdLokasi) }
     }
 
     fun onSelfieCaptured(bitmap: Bitmap, isFront: Boolean = true) {
@@ -345,7 +440,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 driveUrl = result.driveUrl ?: ""
             )
 
-            val updatedHistory = prefs.saveAttendanceHistory(entry)
+            val updatedHistory = repository.saveLocalAttendanceLog(entry)
+            if (state.jenisAbsen.equals("Masuk", ignoreCase = true)) {
+                prefs.employeeShift = state.shift
+            }
 
             _uiState.update {
                 it.copy(
@@ -353,6 +451,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     attendanceStep = AttendanceStep.HOME,
                     capturedSelfie = null,
                     attendanceHistory = updatedHistory,
+                    shift = state.shift,
                     feedback = SubmissionFeedback(
                         isSuccess = result.isOk,
                         title = if (result.isOk) "Absensi Berhasil!" else "Pemberitahuan",
@@ -560,15 +659,42 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveServerConfig(config: RuntimeServerConfig) {
-        prefs.saveServerConfig(config)
-        _uiState.update { it.copy(runtimeConfig = config) }
+        val normalizedConfig = if (config.googleSheetCsvUrl.isBlank()) {
+            config.copy(googleSheetCsvUrl = AttendanceConfig.DEFAULT_GOOGLE_SHEET_CSV_URL)
+        } else {
+            config
+        }
+        prefs.saveServerConfig(normalizedConfig)
+        _uiState.update { it.copy(runtimeConfig = normalizedConfig) }
         refreshLocation()
+        syncEmployeesOnline()
     }
 
     fun resetServerConfig() {
         val default = prefs.resetServerConfig()
         _uiState.update { it.copy(runtimeConfig = default) }
         refreshLocation()
+        syncEmployeesOnline()
+    }
+
+    fun refreshAttendanceFromServer() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncMessage = "Memuat data terbaru dari server...") }
+            val res = repository.refreshAttendanceFromServer(state.runtimeConfig.googleSheetCsvUrl)
+            if (res.isSuccess) {
+                val logs = res.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        attendanceHistory = logs,
+                        syncMessage = "Data absensi berhasil diperbarui dari server."
+                    )
+                }
+            } else {
+                syncEmployeesOnline()
+            }
+        }
     }
 
     fun syncEmployeesOnline() {
@@ -581,12 +707,51 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             )
             if (res.isSuccess) {
                 val employees = res.getOrThrow()
-                _uiState.update {
-                    it.copy(
-                        isSyncing = false,
-                        syncMessage = "Berhasil! ${employees.size} petugas tersinkron.",
-                        sheetEmployees = employees
+                val locations = repository.loadInitialLocations()
+                val currentId = state.employeeId
+                val matched = if (currentId.isNotEmpty()) {
+                    employees.find { it.idPegawai.equals(currentId, ignoreCase = true) }
+                } else null
+
+                if (matched != null) {
+                    val dbName = matched.nama.ifEmpty { state.nama }
+                    val dbRole = matched.role.ifEmpty { state.role }
+                    val dbIdLokasi = matched.idLokasi.ifEmpty { state.idLokasi }
+                    val dbLocation = resolveLocationNameFromId(
+                        idLokasi = dbIdLokasi,
+                        siteLocations = locations,
+                        matchedEmployee = matched,
+                        fallbackLocation = state.lokasiKeterangan
                     )
+
+                    prefs.employeeName = dbName
+                    prefs.employeeRole = dbRole
+                    prefs.employeeLocationId = dbIdLokasi
+                    prefs.employeeLocation = dbLocation
+
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncMessage = "Berhasil! ${employees.size} petugas tersinkron.",
+                            sheetEmployees = employees,
+                            siteLocations = locations,
+                            matchedEmployee = matched,
+                            nama = dbName,
+                            role = dbRole,
+                            idLokasi = dbIdLokasi,
+                            lokasiKeterangan = dbLocation,
+                            isRadiusExempt = AttendanceConfig.isRadiusExempt(dbRole, it.shift)
+                        )
+                    }
+                } else {
+                    _uiState.update {
+                        it.copy(
+                            isSyncing = false,
+                            syncMessage = "Berhasil! ${employees.size} petugas tersinkron.",
+                            sheetEmployees = employees,
+                            siteLocations = locations
+                        )
+                    }
                 }
             } else {
                 _uiState.update {
@@ -600,25 +765,138 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveProfilePhoto(base64: String?) {
-        prefs.profilePhotoBase64 = base64
+        val currentId = _uiState.value.employeeId
+        prefs.saveProfilePhoto(currentId, base64)
         _uiState.update { it.copy(profilePhotoBase64 = base64) }
     }
 
-    fun updateProfile(name: String, role: String) {
-        prefs.employeeName = name
-        prefs.employeeRole = role
-        _uiState.update { it.copy(nama = name, role = role) }
+    fun importCsvFromUri(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSyncing = true, syncMessage = "Mengimpor database CSV...") }
+            val text = withContext(Dispatchers.IO) {
+                try {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        CsvParser.readStreamToString(stream)
+                    } ?: ""
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+            if (text.isBlank()) {
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        syncMessage = "Gagal membaca file CSV yang dipilih."
+                    )
+                }
+                return@launch
+            }
+            val res = repository.importCsvIntoDatabase(text)
+            if (res.isSuccess) {
+                val (employees, locations, logs) = res.getOrThrow()
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        sheetEmployees = employees,
+                        siteLocations = locations,
+                        attendanceHistory = logs,
+                        syncMessage = "Berhasil! ${employees.size} petugas & ${logs.size} catatan diimpor."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        syncMessage = res.exceptionOrNull()?.message ?: "Gagal mengimpor file CSV."
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateProfile(name: String, role: String, location: String, idLokasi: String = "") {
+        val state = _uiState.value
+        val currentId = state.employeeId
+        val finalName = name.ifEmpty { state.nama }
+        val finalRole = role.ifEmpty { state.role }
+        val finalIdLokasi = idLokasi.ifEmpty { state.matchedEmployee?.idLokasi ?: state.idLokasi }
+        val finalLocation = resolveLocationNameFromId(
+            idLokasi = finalIdLokasi,
+            siteLocations = state.siteLocations,
+            matchedEmployee = state.matchedEmployee,
+            fallbackLocation = location.ifEmpty { state.lokasiKeterangan }
+        )
+
+        prefs.saveUserProfile(currentId, finalName, finalRole, finalLocation, finalIdLokasi)
+        _uiState.update {
+            it.copy(
+                nama = finalName,
+                role = finalRole,
+                idLokasi = finalIdLokasi,
+                lokasiKeterangan = finalLocation,
+                isRadiusExempt = AttendanceConfig.isRadiusExempt(finalRole, it.shift)
+            )
+        }
+    }
+
+    private fun resolveLocationNameFromId(
+        idLokasi: String,
+        siteLocations: List<SiteLocation>,
+        matchedEmployee: SheetEmployee?,
+        fallbackLocation: String = ""
+    ): String {
+        val cleanId = idLokasi.trim()
+        if (cleanId.isNotEmpty()) {
+            val normalizedCleanId = cleanId.uppercase().replace(Regex("[^A-Z0-9]"), "")
+            val matchedSite = siteLocations.find { it.idLokasi.trim().equals(cleanId, ignoreCase = true) }
+                ?: siteLocations.find {
+                    it.idLokasi.trim().uppercase().replace(Regex("[^A-Z0-9]"), "") == normalizedCleanId
+                }
+            if (matchedSite != null && matchedSite.namaLokasi.isNotBlank()) {
+                return matchedSite.namaLokasi.trim()
+            }
+        }
+        val empSite = matchedEmployee?.siteName?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(cleanId, ignoreCase = true) && !it.equals("Pos Masuk", ignoreCase = true)
+        } ?: matchedEmployee?.defaultLocation?.trim()?.takeIf {
+            it.isNotEmpty() && !it.equals(cleanId, ignoreCase = true) && !it.equals("Pos Masuk", ignoreCase = true)
+        }
+        if (!empSite.isNullOrBlank()) return empSite
+
+        return fallbackLocation.trim().takeIf {
+            it.isNotEmpty() && !it.equals("Pos Masuk", ignoreCase = true)
+        } ?: cleanId
     }
 
     fun refreshLocation() {
         val state = _uiState.value
         val config = state.runtimeConfig
+        val matchedSite = state.siteLocations.find {
+            (state.idLokasi.isNotBlank() && it.idLokasi.equals(state.idLokasi, ignoreCase = true)) ||
+                (state.lokasiKeterangan.isNotBlank() && it.namaLokasi.equals(state.lokasiKeterangan, ignoreCase = true))
+        }
+        val effectiveLat = if (config.hasCustomLocationOverride) {
+            config.targetLat
+        } else {
+            matchedSite?.latitude ?: state.matchedEmployee?.siteLatitude ?: config.targetLat
+        }
+        val effectiveLng = if (config.hasCustomLocationOverride) {
+            config.targetLng
+        } else {
+            matchedSite?.longitude ?: state.matchedEmployee?.siteLongitude ?: config.targetLng
+        }
+        val effectiveRadius = if (config.hasCustomLocationOverride) {
+            config.maxRadiusMeter
+        } else {
+            matchedSite?.radiusMeter ?: state.matchedEmployee?.siteRadiusMeter ?: config.maxRadiusMeter
+        }
+
         viewModelScope.launch {
             _uiState.update { it.copy(gpsState = GpsUiState.Loading) }
             val result = repository.updateLocation(
-                targetLat = config.targetLat,
-                targetLng = config.targetLng,
-                maxRadiusMeter = config.maxRadiusMeter,
+                targetLat = effectiveLat,
+                targetLng = effectiveLng,
+                maxRadiusMeter = effectiveRadius,
                 isRadiusExempt = state.isRadiusExempt
             )
             _uiState.update { it.copy(gpsState = result) }

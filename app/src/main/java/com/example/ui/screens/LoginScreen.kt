@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.SheetEmployee
+import com.example.ui.components.AbstractAppBackground
 
 @Composable
 fun LoginScreen(
@@ -37,13 +38,13 @@ fun LoginScreen(
     isLoading: Boolean,
     onEmployeeIdChange: (String) -> Unit,
     onPasswordChange: (String) -> Unit,
-    onLoginClick: () -> Unit
+    onLoginClick: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     var passwordVisible by remember { mutableStateOf(false) }
 
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = Color(0xFFF8FAFC)
+    AbstractAppBackground(
+        modifier = modifier.fillMaxSize()
     ) {
         Box(
             modifier = Modifier
@@ -52,6 +53,27 @@ fun LoginScreen(
                 .navigationBarsPadding(),
             contentAlignment = Alignment.Center
         ) {
+            // Top Right Settings Button
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                contentAlignment = Alignment.TopEnd
+            ) {
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .testTag("login_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Settings,
+                        contentDescription = "Pengaturan Server",
+                        tint = Color(0xFF015AAA)
+                    )
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
