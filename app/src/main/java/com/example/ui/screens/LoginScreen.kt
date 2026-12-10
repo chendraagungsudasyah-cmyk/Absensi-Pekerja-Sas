@@ -9,6 +9,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -135,19 +136,7 @@ fun LoginScreen(
                         modifier = Modifier.padding(24.dp),
                         horizontalAlignment = Alignment.Start
                     ) {
-                        Text(
-                            text = "Masuk Petugas",
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF0F172A)
-                        )
-                        Text(
-                            text = "Masukkan ID Pegawai untuk mencatat kehadiran",
-                            fontSize = 12.sp,
-                            color = Color(0xFF64748B)
-                        )
 
-                        Spacer(modifier = Modifier.height(20.dp))
 
                         // Employee ID Input - Text in soft black (non-contrasting)
                         OutlinedTextField(
@@ -268,7 +257,7 @@ fun LoginScreen(
                                         color = Color.White
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(Icons.Default.ArrowForward, contentDescription = null, tint = Color.White)
+                                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null, tint = Color.White)
                                 }
                             }
                         }

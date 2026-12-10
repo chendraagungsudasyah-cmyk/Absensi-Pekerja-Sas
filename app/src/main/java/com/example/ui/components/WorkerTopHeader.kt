@@ -9,7 +9,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -197,28 +196,6 @@ fun WorkerTopHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (onOpenHistory != null) {
-                            Surface(
-                                onClick = onOpenHistory,
-                                shape = CircleShape,
-                                color = Color.White.copy(alpha = 0.92f),
-                                border = BorderStroke(1.dp, Color.White),
-                                shadowElevation = 3.dp,
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .testTag("top_history_button")
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.History,
-                                        contentDescription = "Riwayat 7 Hari",
-                                        tint = Color(0xFF015AAA),
-                                        modifier = Modifier.size(19.dp)
-                                    )
-                                }
-                            }
-                        }
-
                         Surface(
                             onClick = onOpenSettings,
                             shape = CircleShape,

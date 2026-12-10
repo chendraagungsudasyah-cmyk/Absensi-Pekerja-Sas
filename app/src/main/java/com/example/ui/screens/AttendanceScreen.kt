@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -15,16 +16,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import android.widget.Toast
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,8 +51,8 @@ fun AttendanceScreen(
     uiState: AttendanceScreenUiState,
     onStartAttendanceFlow: (String) -> Unit,
     onStepBack: () -> Unit,
-    onShiftSelect: (String) -> Unit,
-    onGuardPostChange: (String) -> Unit,
+    onShiftSelect: (String) -> Unit = {},
+    onGuardPostChange: (String) -> Unit = {},
     onProceedToTakePhoto: () -> Unit,
     onSelfieCaptured: (Bitmap, Boolean) -> Unit,
     onRetakeSelfie: () -> Unit,
@@ -76,8 +81,6 @@ fun AttendanceScreen(
                 modifier = modifier,
                 uiState = uiState,
                 onStepBack = onStepBack,
-                onShiftSelect = onShiftSelect,
-                onGuardPostChange = onGuardPostChange,
                 onProceedToTakePhoto = onProceedToTakePhoto,
                 onRefreshLocation = onRefreshLocation
             )
@@ -145,7 +148,60 @@ private fun AttendanceHomeView(
     val todayLogs = userLogs.filter { it.dateKey == todayDateStr }
     val masukEntry = todayLogs.find { it.jenisAbsen.equals("Masuk", ignoreCase = true) }
     val pulangEntry = todayLogs.find { it.jenisAbsen.equals("Pulang", ignoreCase = true) }
-    val selectedMasukShift = masukEntry?.shift?.trim()?.takeIf { it.isNotEmpty() }
+    val isMasukDone = masukEntry != null
+    val isPulangDone = pulangEntry != null
+    val context = LocalContext.current
+
+    val sevenDaysData = remember(userLogs, todayDateStr) {
+        val daysOfWeek = listOf("Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu")
+        val monthsShort = listOf("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
+        val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+
+        val calendarKeys = (0..6).map { offset ->
+            val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }
+            dateFormat.format(cal.time)
+        }
+
+        val dbDatesWithLogs = userLogs.map { it.dateKey }.distinct().sortedDescending()
+        val activeDaysFromDb = dbDatesWithLogs.take(7)
+
+        val targetDateKeys = if (activeDaysFromDb.isNotEmpty() && !calendarKeys.any { it in dbDatesWithLogs }) {
+            (listOf(todayDateStr) + activeDaysFromDb).distinct().take(7)
+        } else {
+            calendarKeys
+        }
+
+        targetDateKeys.map { dateKey ->
+            val dayLogs = userLogs.filter { it.dateKey == dateKey }
+            val masuk = dayLogs.find { it.jenisAbsen.equals("Masuk", ignoreCase = true) }
+            val pulang = dayLogs.find { it.jenisAbsen.equals("Pulang", ignoreCase = true) }
+
+            val parsedCal = Calendar.getInstance().apply {
+                try {
+                    val parsed = dateFormat.parse(dateKey)
+                    if (parsed != null) time = parsed
+                } catch (_: Exception) {}
+            }
+            val dayName = daysOfWeek[parsedCal.get(Calendar.DAY_OF_WEEK) - 1]
+            val dayNum = parsedCal.get(Calendar.DAY_OF_MONTH)
+            val monthStr = monthsShort.getOrElse(parsedCal.get(Calendar.MONTH)) { "" }
+            val yearNum = parsedCal.get(Calendar.YEAR)
+
+            val dateTitle = if (dateKey == todayDateStr) {
+                "Hari Ini • $dayName, %02d %s %d".format(dayNum, monthStr, yearNum)
+            } else {
+                "$dayName, %02d %s %d".format(dayNum, monthStr, yearNum)
+            }
+
+            DayAttendanceSummary(
+                dateKey = dateKey,
+                dateTitle = dateTitle,
+                isToday = (dateKey == todayDateStr),
+                masuk = masuk,
+                pulang = pulang
+            )
+        }
+    }
 
     val pullRefreshState = rememberPullToRefreshState()
 
@@ -209,24 +265,10 @@ private fun AttendanceHomeView(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val shiftLokasiDisplay = when {
-                        uiState.idLokasi.isNotBlank() && uiState.lokasiKeterangan.isNotBlank() &&
-                            !uiState.lokasiKeterangan.equals(uiState.idLokasi, ignoreCase = true) ->
-                            "${uiState.idLokasi} • ${uiState.lokasiKeterangan}"
-                        uiState.lokasiKeterangan.isNotBlank() -> uiState.lokasiKeterangan
-                        uiState.idLokasi.isNotBlank() -> uiState.idLokasi
-                        else -> "-"
-                    }
-
-                    val hasMasukShift = selectedMasukShift != null
-                    val badgeText = if (hasMasukShift) {
-                        if (shiftLokasiDisplay != "-") {
-                            "Shift: ${selectedMasukShift!!.uppercase()} • $shiftLokasiDisplay"
-                        } else {
-                            "Shift: ${selectedMasukShift!!.uppercase()}"
-                        }
-                    } else {
-                        shiftLokasiDisplay
+                    val namaLokasiDisplay = uiState.lokasiKeterangan.ifBlank {
+                        uiState.matchedEmployee?.siteName?.ifBlank { null }
+                            ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
+                            ?: "-"
                     }
 
                     Surface(
@@ -238,14 +280,14 @@ private fun AttendanceHomeView(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
-                                imageVector = if (hasMasukShift) Icons.Default.Schedule else Icons.Default.Place,
+                                imageVector = Icons.Default.Place,
                                 contentDescription = null,
                                 tint = Color(0xFF015AAA),
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = badgeText,
+                                text = namaLokasiDisplay,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = Color(0xFF003B73)
@@ -255,65 +297,387 @@ private fun AttendanceHomeView(
                 }
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Action Buttons: Masuk & Pulang
+            // Notifikasi Kehadiran Hari Ini (Sudah Absen Masuk / Pulang)
+            if (isPulangDone && pulangEntry != null) {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 14.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                    border = BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.55f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color(0xFF10B981),
+                                        Color(0xFF059669),
+                                        Color(0xFF047857)
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .background(Color.White.copy(alpha = 0.22f), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Kerja Bagus",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "Kerja Bagus!",
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                letterSpacing = 0.3.sp
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Tugas hari ini telah selesai.\nAbsen pulang tercatat pukul ${pulangEntry.timeLabel} WIB, selamat beristirahat!",
+                                modifier = Modifier.fillMaxWidth(),
+                                textAlign = TextAlign.Center,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.92f),
+                                lineHeight = 17.sp
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = Color.White.copy(alpha = 0.22f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DoneAll,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = if (masukEntry != null) {
+                                            "Masuk ${masukEntry.timeLabel} • Pulang ${pulangEntry.timeLabel}"
+                                        } else {
+                                            "Kehadiran Hari Ini Lengkap"
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if (isMasukDone && masukEntry != null) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color(0xFFDCFCE7),
+                    border = BorderStroke(1.2.dp, Color(0xFF86EFAC)),
+                    shadowElevation = 1.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(Color(0xFF16A34A), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Sudah Absen Masuk Hari Ini",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF14532D)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color(0xFFBBF7D0)
+                                ) {
+                                    Text(
+                                        text = "TERCATAT",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color(0xFF15803D),
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "Pukul ${masukEntry.timeLabel} WIB • ${masukEntry.lokasiKeterangan.ifBlank { "Lokasi Tugas" }}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF166534),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Action Buttons: Absen Masuk & Absen Pulang (Dinamis & Lebih Simpel)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Absen Masuk Button
-                Button(
-                    onClick = { onStartAttendanceFlow("Masuk") },
+                // Tombol Absen Masuk (Terdisable jika sudah absen masuk hari ini)
+                Card(
+                    onClick = {
+                        if (isMasukDone && masukEntry != null) {
+                            Toast.makeText(
+                                context,
+                                "Anda sudah melakukan Absen Masuk hari ini pada pukul ${masukEntry.timeLabel} WIB",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            onStartAttendanceFlow("Masuk")
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
-                        .height(64.dp)
+                        .height(78.dp)
                         .testTag("absen_masuk_button"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF16A34A)),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isMasukDone) Color(0xFFF1F5F9) else Color(0xFF059669)
+                    ),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = if (isMasukDone) 0.dp else 3.dp,
+                        pressedElevation = if (isMasukDone) 0.dp else 1.dp
+                    ),
+                    border = if (isMasukDone) BorderStroke(1.2.dp, Color(0xFFCBD5E1)) else null
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .background(Color(0x33FFFFFF), CircleShape),
+                                .size(40.dp)
+                                .background(
+                                    color = if (isMasukDone) Color(0xFFE2E8F0) else Color.White.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Login, contentDescription = null, tint = Color.White)
+                            Icon(
+                                imageVector = if (isMasukDone) Icons.Default.CheckCircle else Icons.Default.Login,
+                                contentDescription = "Absen Masuk",
+                                tint = if (isMasukDone) Color(0xFF16A34A) else Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("ABSEN", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xCCFFFFFF))
-                            Text("MASUK", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Masuk",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isMasukDone) Color(0xFF64748B) else Color.White
+                                )
+                                if (isMasukDone) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFFE2E8F0)
+                                    ) {
+                                        Text(
+                                            text = "TERKUNCI",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF64748B),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (isMasukDone && masukEntry != null) {
+                                    "Sudah Absen (${masukEntry.timeLabel})"
+                                } else {
+                                    "Mulai Tugas"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isMasukDone) Color(0xFF94A3B8) else Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
 
-                // Absen Pulang Button
-                Button(
-                    onClick = { onStartAttendanceFlow("Pulang") },
+                // Tombol Absen Pulang
+                Card(
+                    onClick = {
+                        if (isPulangDone && pulangEntry != null) {
+                            Toast.makeText(
+                                context,
+                                "Kerja bagus! Anda sudah melakukan Absen Pulang hari ini pada pukul ${pulangEntry.timeLabel} WIB. Selamat beristirahat!",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        } else {
+                            onStartAttendanceFlow("Pulang")
+                        }
+                    },
                     modifier = Modifier
                         .weight(1f)
-                        .height(64.dp)
+                        .height(78.dp)
                         .testTag("absen_pulang_button"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF015AAA)),
-                    elevation = ButtonDefaults.buttonElevation(defaultElevation = 2.dp)
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = when {
+                            isPulangDone -> Color(0xFFF1F5F9)
+                            isMasukDone -> Color(0xFF015AAA) // Highlighted when ready to clock out
+                            else -> Color(0xFF003D73)
+                        }
+                    ),
+                    elevation = CardDefaults.cardElevation(
+                        defaultElevation = when {
+                            isPulangDone -> 0.dp
+                            isMasukDone -> 4.dp
+                            else -> 2.dp
+                        },
+                        pressedElevation = if (isPulangDone) 0.dp else 1.dp
+                    ),
+                    border = when {
+                        isPulangDone -> BorderStroke(1.2.dp, Color(0xFFCBD5E1))
+                        isMasukDone -> BorderStroke(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.6f))
+                        else -> null
+                    }
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .background(Color(0x33FFFFFF), CircleShape),
+                                .size(40.dp)
+                                .background(
+                                    color = if (isPulangDone) Color(0xFFE2E8F0) else Color.White.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(12.dp)
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Default.Logout, contentDescription = null, tint = Color.White)
+                            Icon(
+                                imageVector = if (isPulangDone) Icons.Default.CheckCircle else Icons.Default.Logout,
+                                contentDescription = "Absen Pulang",
+                                tint = if (isPulangDone) Color(0xFF16A34A) else Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
                         Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("ABSEN", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = Color(0xCCFFFFFF))
-                            Text("PULANG", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Pulang",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isPulangDone) Color(0xFF64748B) else Color.White
+                                )
+                                if (isPulangDone) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFFE2E8F0)
+                                    ) {
+                                        Text(
+                                            text = "TERKUNCI",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF64748B),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                } else if (isMasukDone) {
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = Color(0xFF38BDF8)
+                                    ) {
+                                        Text(
+                                            text = "SIAP",
+                                            fontSize = 8.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF003D73),
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = when {
+                                    isPulangDone && pulangEntry != null -> "Sudah Pulang (${pulangEntry.timeLabel})"
+                                    isMasukDone -> "Selesai Tugas"
+                                    else -> "Akhir Shift"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (isPulangDone) Color(0xFF94A3B8) else Color.White.copy(alpha = 0.9f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -365,11 +729,7 @@ private fun AttendanceHomeView(
                                 color = if (masukEntry != null) Color(0xFF16A34A) else Color(0xFF0F172A)
                             )
                             Text(
-                                text = if (masukEntry != null) {
-                                    if (masukEntry.shift.isNotBlank()) "${masukEntry.shift.uppercase()} • ${masukEntry.lokasiKeterangan.ifEmpty { "-" }}" else masukEntry.lokasiKeterangan.ifEmpty { "Masuk" }
-                                } else {
-                                    "Belum absen"
-                                },
+                                text = masukEntry?.lokasiKeterangan?.ifEmpty { "Masuk" } ?: "Belum absen",
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 maxLines = 1,
@@ -403,11 +763,7 @@ private fun AttendanceHomeView(
                                 color = if (pulangEntry != null) Color(0xFF015AAA) else Color(0xFF0F172A)
                             )
                             Text(
-                                text = if (pulangEntry != null) {
-                                    if (pulangEntry.shift.isNotBlank()) "${pulangEntry.shift.uppercase()} • ${pulangEntry.lokasiKeterangan.ifEmpty { "-" }}" else pulangEntry.lokasiKeterangan.ifEmpty { "Pulang" }
-                                } else {
-                                    "Belum absen"
-                                },
+                                text = pulangEntry?.lokasiKeterangan?.ifEmpty { "Pulang" } ?: "Belum absen",
                                 fontSize = 11.sp,
                                 color = Color(0xFF64748B),
                                 maxLines = 1,
@@ -418,52 +774,12 @@ private fun AttendanceHomeView(
                 }
             }
 
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
 
-            // Recent Logs List Section
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Riwayat Kehadiran",
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color(0xFF0F172A)
-                )
-                Text(
-                    text = "${userLogs.size} Catatan",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = Color(0xFF64748B)
-                )
-            }
+            // Riwayat Kehadiran 7 Hari Terakhir
+            SevenDaysAttendanceSection(days = sevenDaysData)
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (userLogs.isEmpty()) {
-                Surface(
-                    color = Color.White,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = Color(0xFFCBD5E1), modifier = Modifier.size(40.dp))
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("Belum ada riwayat absensi", fontSize = 13.sp, color = Color(0xFF64748B))
-                    }
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    for (entry in userLogs.take(10)) {
-                        AttendanceLogItem(entry = entry)
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(24.dp))
         }
     }
 }
@@ -475,8 +791,6 @@ private fun AttendanceLocationCheckView(
     modifier: Modifier = Modifier,
     uiState: AttendanceScreenUiState,
     onStepBack: () -> Unit,
-    onShiftSelect: (String) -> Unit,
-    onGuardPostChange: (String) -> Unit,
     onProceedToTakePhoto: () -> Unit,
     onRefreshLocation: () -> Unit
 ) {
@@ -505,7 +819,7 @@ private fun AttendanceLocationCheckView(
                 Spacer(modifier = Modifier.width(8.dp))
                 Column {
                     Text(
-                        text = "Langkah 1 dari 3: Pilih Shift & Lokasi",
+                        text = "Langkah 1 dari 3: Verifikasi Lokasi",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF015AAA)
@@ -526,119 +840,148 @@ private fun AttendanceLocationCheckView(
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp)
         ) {
-            // Shift Selector
-            Text(
-                text = "Pilih Jadwal Shift",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val availableShifts = AttendanceConfig.shiftsForRole(uiState.role)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(availableShifts) { s ->
-                    val isSelected = uiState.shift.equals(s, ignoreCase = true)
-                    Surface(
-                        color = if (isSelected) Color(0xFF015AAA) else Color.White,
-                        shape = RoundedCornerShape(10.dp),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFF015AAA) else Color(0xFFCBD5E1)),
-                        modifier = Modifier.clickable { onShiftSelect(s) }
-                    ) {
-                        Text(
-                            text = s.uppercase(),
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isSelected) Color.White else Color(0xFF334155),
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-                        )
-                    }
-                }
+            val namaLokasiOtomatis = uiState.lokasiKeterangan.ifBlank {
+                uiState.matchedEmployee?.siteName?.ifBlank { null }
+                    ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
+                    ?: "Management Office"
             }
 
-            Spacer(modifier = Modifier.height(20.dp))
-
-            // Work Location Selector from Users / Lokasi database
-            Text(
-                text = "Lokasi Kerja Petugas",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(0xFF0F172A)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val userLocationOptions = remember(
-                uiState.matchedEmployee,
-                uiState.idLokasi,
-                uiState.lokasiKeterangan,
-                uiState.siteLocations,
-                uiState.sheetEmployees
+            // Card Lokasi Terdeteksi Otomatis
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
-                val combined = mutableListOf<Pair<String, String>>() // idLokasi to namaLokasi
-                val matchedEmp = uiState.matchedEmployee
-                if (matchedEmp != null) {
-                    val empLocName = matchedEmp.siteName?.ifBlank { null }
-                        ?: matchedEmp.defaultLocation.ifBlank { null }
-                        ?: matchedEmp.idLokasi.ifBlank { null }
-                    if (empLocName != null) {
-                        combined.add(matchedEmp.idLokasi to empLocName)
-                    }
-                }
-                if (uiState.lokasiKeterangan.isNotBlank()) {
-                    combined.add(uiState.idLokasi to uiState.lokasiKeterangan)
-                }
-                uiState.siteLocations.forEach { site ->
-                    if (site.namaLokasi.isNotBlank()) {
-                        combined.add(site.idLokasi to site.namaLokasi)
-                    }
-                }
-                uiState.sheetEmployees.forEach { emp ->
-                    val empLocName = emp.siteName?.ifBlank { null } ?: emp.defaultLocation.ifBlank { null }
-                    if (empLocName != null) {
-                        combined.add(emp.idLokasi to empLocName)
-                    }
-                }
-                combined
-                    .groupBy { it.second.lowercase() }
-                    .map { (_, entries) ->
-                        entries.firstOrNull { it.first.isNotBlank() } ?: entries.first()
-                    }
-            }
-
-            if (userLocationOptions.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(userLocationOptions) { (idLoc, locName) ->
-                        val isSelected = uiState.lokasiKeterangan.equals(locName, ignoreCase = true)
-                        val label = if (idLoc.isNotBlank() && !locName.equals(idLoc, ignoreCase = true)) {
-                            "$idLoc • $locName"
-                        } else {
-                            locName
-                        }
-                        Surface(
-                            color = if (isSelected) Color(0xFF0EA5E9) else Color.White,
-                            shape = RoundedCornerShape(10.dp),
-                            border = androidx.compose.foundation.BorderStroke(1.dp, if (isSelected) Color(0xFF0EA5E9) else Color(0xFFCBD5E1)),
-                            modifier = Modifier.clickable { onGuardPostChange(locName) }
-                        ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .background(Color(0xFFE6F2FC), CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Place,
+                                    contentDescription = null,
+                                    tint = Color(0xFF015AAA),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = label,
+                                text = "Lokasi Kerja Terdeteksi",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF64748B)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = onRefreshLocation,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = "Perbarui Lokasi",
+                                tint = Color(0xFF015AAA)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = namaLokasiOtomatis,
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0F172A)
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    // GPS Status details
+                    when (val gps = uiState.gpsState) {
+                        is GpsUiState.Available -> {
+                            Surface(
+                                color = if (gps.isWithinRadius || uiState.isRadiusExempt) Color(0xFFDCFCE7) else Color(0xFFFEF3C7),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = if (gps.isWithinRadius || uiState.isRadiusExempt) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = if (gps.isWithinRadius || uiState.isRadiusExempt) Color(0xFF16A34A) else Color(0xFFD97706),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Column {
+                                        Text(
+                                            text = if (uiState.isRadiusExempt) {
+                                                "Mode Bebas Radius (SPV)"
+                                            } else if (gps.isWithinRadius) {
+                                                "Dalam Radius Absensi (${com.example.data.util.Haversine.formatDistance(gps.distanceMeters)})"
+                                            } else {
+                                                "Di Luar Radius (${com.example.data.util.Haversine.formatDistance(gps.distanceMeters)})"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (gps.isWithinRadius || uiState.isRadiusExempt) Color(0xFF166534) else Color(0xFF92400E)
+                                        )
+                                        Text(
+                                            text = "Akurasi GPS: ±${gps.accuracyMeters.toInt()}m • Diperbarui: ${gps.updatedAtLabel}",
+                                            fontSize = 11.sp,
+                                            color = Color(0xFF64748B)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        is GpsUiState.Loading -> {
+                            Row(
+                                modifier = Modifier.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF015AAA))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Mendeteksi posisi GPS petugas...",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                        }
+                        is GpsUiState.PermissionRequired -> {
+                            Text(
+                                text = "Izin lokasi diperlukan untuk verifikasi lokasi otomatis.",
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isSelected) Color.White else Color(0xFF334155),
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                                color = Color(0xFFDC2626)
+                            )
+                        }
+                        is GpsUiState.Error -> {
+                            Text(
+                                text = "GPS Error: ${gps.message}",
+                                fontSize = 12.sp,
+                                color = Color(0xFFDC2626)
                             )
                         }
                     }
                 }
-            } else {
-                Text(
-                    text = "Belum ada data lokasi kerja di sheet Users/Lokasi",
-                    fontSize = 12.sp,
-                    color = Color(0xFF64748B)
-                )
             }
 
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(28.dp))
 
             // Proceed Button
             Button(
@@ -756,17 +1099,13 @@ private fun AttendanceConfirmSaveView(
                     )
                     Spacer(modifier = Modifier.height(12.dp))
 
-                    val confirmLokasiDisplay = when {
-                        uiState.idLokasi.isNotBlank() && uiState.lokasiKeterangan.isNotBlank() &&
-                            !uiState.lokasiKeterangan.equals(uiState.idLokasi, ignoreCase = true) ->
-                            "${uiState.idLokasi} • ${uiState.lokasiKeterangan}"
-                        uiState.lokasiKeterangan.isNotBlank() -> uiState.lokasiKeterangan
-                        uiState.idLokasi.isNotBlank() -> uiState.idLokasi
-                        else -> "-"
+                    val confirmLokasiDisplay = uiState.lokasiKeterangan.ifBlank {
+                        uiState.matchedEmployee?.siteName?.ifBlank { null }
+                            ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
+                            ?: "-"
                     }
                     SummaryRow("Petugas", "${uiState.nama} (${uiState.employeeId})")
                     SummaryRow("Jenis Absen", uiState.jenisAbsen)
-                    SummaryRow("Shift Kerja", uiState.shift.uppercase())
                     SummaryRow("Lokasi Kerja", confirmLokasiDisplay)
                     SummaryRow("Waktu & Tanggal", selfie?.timestampLabel ?: "-")
                     SummaryRow("Koordinat", selfie?.coordinateLabel ?: "-")
@@ -877,7 +1216,7 @@ private fun AttendanceLogItem(entry: AttendanceLogEntry) {
 
                 Column {
                     Text(
-                        text = "Absen ${entry.jenisAbsen} • ${entry.shift.uppercase()}",
+                        text = "Absen ${entry.jenisAbsen}",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF0F172A)
@@ -901,6 +1240,263 @@ private fun AttendanceLogItem(entry: AttendanceLogEntry) {
                     color = if (entry.isWithinRadius) Color(0xFF166534) else Color(0xFF92400E),
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
+            }
+        }
+    }
+}
+
+data class DayAttendanceSummary(
+    val dateKey: String,
+    val dateTitle: String,
+    val isToday: Boolean,
+    val masuk: AttendanceLogEntry?,
+    val pulang: AttendanceLogEntry?
+)
+
+@Composable
+private fun SevenDaysAttendanceSection(
+    days: List<DayAttendanceSummary>,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column {
+                Text(
+                    text = "Riwayat 7 Hari Terakhir",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF0F172A)
+                )
+                Text(
+                    text = "Catatan absensi per hari otomatis dari database",
+                    fontSize = 11.sp,
+                    color = Color(0xFF64748B)
+                )
+            }
+
+            Surface(
+                color = Color(0xFFE6F2FC),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = "${days.size} Hari",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF015AAA),
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(2.dp))
+
+        for (day in days) {
+            DayAttendanceCard(day = day)
+        }
+    }
+}
+
+@Composable
+private fun DayAttendanceCard(
+    day: DayAttendanceSummary,
+    modifier: Modifier = Modifier
+) {
+    val hasMasuk = day.masuk != null
+    val hasPulang = day.pulang != null
+    val hasAnyLog = hasMasuk || hasPulang
+
+    val statusBadgeColor = when {
+        hasMasuk && hasPulang -> Color(0xFFDCFCE7)
+        hasMasuk || hasPulang -> Color(0xFFE0F2FE)
+        else -> Color(0xFFF1F5F9)
+    }
+    val statusTextColor = when {
+        hasMasuk && hasPulang -> Color(0xFF166534)
+        hasMasuk || hasPulang -> Color(0xFF0284C7)
+        else -> Color(0xFF64748B)
+    }
+    val statusText = when {
+        hasMasuk && hasPulang -> "Lengkap"
+        hasMasuk -> "Masuk"
+        hasPulang -> "Pulang"
+        else -> "Tidak Ada Absen"
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        elevation = CardDefaults.cardElevation(defaultElevation = if (day.isToday) 2.dp else 1.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp)
+        ) {
+            // Day Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .background(
+                                color = if (day.isToday) Color(0xFF015AAA) else Color(0xFFF1F5F9),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CalendarToday,
+                            contentDescription = null,
+                            tint = if (day.isToday) Color.White else Color(0xFF64748B),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = day.dateTitle,
+                        fontSize = 13.sp,
+                        fontWeight = if (day.isToday) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (day.isToday) Color(0xFF015AAA) else Color(0xFF0F172A),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    color = statusBadgeColor,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = statusText,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = statusTextColor,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (!hasAnyLog) {
+                // Empty state for this day
+                Text(
+                    text = "Tidak ada catatan absensi",
+                    fontSize = 12.sp,
+                    color = Color(0xFF94A3B8),
+                    modifier = Modifier.padding(start = 4.dp)
+                )
+            } else {
+                // Dual column for Masuk & Pulang
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Masuk Box
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                            .padding(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(if (hasMasuk) Color(0xFF16A34A) else Color(0xFFCBD5E1), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Masuk",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF64748B)
+                            )
+                            if (hasMasuk) {
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = if (day.masuk!!.isWithinRadius) "Valid" else "Luar",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (day.masuk.isWithinRadius) Color(0xFF16A34A) else Color(0xFFD97706)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = day.masuk?.timeLabel ?: "--:--",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasMasuk) Color(0xFF0F172A) else Color(0xFF94A3B8)
+                        )
+                        Text(
+                            text = day.masuk?.lokasiKeterangan?.ifBlank { "-" } ?: "-",
+                            fontSize = 10.sp,
+                            color = Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    // Pulang Box
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(Color(0xFFF8FAFC), RoundedCornerShape(10.dp))
+                            .padding(8.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(if (hasPulang) Color(0xFF015AAA) else Color(0xFFCBD5E1), CircleShape)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = "Pulang",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = Color(0xFF64748B)
+                            )
+                            if (hasPulang) {
+                                Spacer(modifier = Modifier.weight(1f))
+                                Text(
+                                    text = if (day.pulang!!.isWithinRadius) "Valid" else "Luar",
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (day.pulang.isWithinRadius) Color(0xFF015AAA) else Color(0xFFD97706)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = day.pulang?.timeLabel ?: "--:--",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (hasPulang) Color(0xFF0F172A) else Color(0xFF94A3B8)
+                        )
+                        Text(
+                            text = day.pulang?.lokasiKeterangan?.ifBlank { "-" } ?: "-",
+                            fontSize = 10.sp,
+                            color = Color(0xFF64748B),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
         }
     }

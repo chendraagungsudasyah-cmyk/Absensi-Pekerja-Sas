@@ -130,7 +130,7 @@ fun AttendanceHistoryDialog(
 
                                         Column {
                                             Text(
-                                                text = "${entry.jenisAbsen} • Shift ${entry.shift.uppercase()}",
+                                                text = "Absen ${entry.jenisAbsen}",
                                                 fontSize = 13.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = Color(0xFF0F172A)

@@ -284,6 +284,20 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 it.jenisAbsen.equals("Masuk", ignoreCase = true)
         }
 
+        if (jenisAbsen.equals("Masuk", ignoreCase = true) && todayMasuk != null) {
+            return
+        }
+
+        val todayPulang = _uiState.value.attendanceHistory.find {
+            it.idPegawai.equals(_uiState.value.employeeId, ignoreCase = true) &&
+                it.dateKey == todayDateKey &&
+                it.jenisAbsen.equals("Pulang", ignoreCase = true)
+        }
+
+        if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayPulang != null) {
+            return
+        }
+
         val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayMasuk != null && todayMasuk.shift.isNotBlank()) {
             todayMasuk.shift
         } else if (_uiState.value.shift.isNotBlank()) {
@@ -454,8 +468,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     shift = state.shift,
                     feedback = SubmissionFeedback(
                         isSuccess = result.isOk,
-                        title = if (result.isOk) "Absensi Berhasil!" else "Pemberitahuan",
-                        message = result.message
+                        title = if (result.isOk) {
+                            if (state.jenisAbsen.equals("Pulang", ignoreCase = true)) "Kerja Bagus!" else "Absensi Berhasil!"
+                        } else "Pemberitahuan",
+                        message = if (result.isOk && state.jenisAbsen.equals("Pulang", ignoreCase = true)) {
+                            "Kerja bagus! Absen pulang berhasil dicatat. Tugas Anda hari ini telah selesai, selamat beristirahat!"
+                        } else {
+                            result.message
+                        }
                     )
                 )
             }
@@ -899,7 +919,45 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 maxRadiusMeter = effectiveRadius,
                 isRadiusExempt = state.isRadiusExempt
             )
-            _uiState.update { it.copy(gpsState = result) }
+
+            // Automatically detect location name based on officer location/GPS
+            var autoLocationName = state.lokasiKeterangan
+            var autoLocationId = state.idLokasi
+
+            if (result is GpsUiState.Available) {
+                val candidateSites = state.siteLocations.filter { it.latitude != null && it.longitude != null }
+                val nearestSite = candidateSites.minByOrNull { site ->
+                    com.example.data.util.Haversine.distanceMeters(
+                        result.latitude,
+                        result.longitude,
+                        site.latitude!!,
+                        site.longitude!!
+                    )
+                }
+                if (nearestSite != null && nearestSite.namaLokasi.isNotBlank()) {
+                    autoLocationName = nearestSite.namaLokasi
+                    autoLocationId = nearestSite.idLokasi
+                }
+            }
+
+            if (autoLocationName.isBlank()) {
+                autoLocationName = state.matchedEmployee?.siteName?.ifBlank { null }
+                    ?: state.matchedEmployee?.defaultLocation?.ifBlank { null }
+                    ?: "Management Office"
+            }
+
+            prefs.employeeLocation = autoLocationName
+            if (autoLocationId.isNotBlank()) {
+                prefs.employeeLocationId = autoLocationId
+            }
+
+            _uiState.update {
+                it.copy(
+                    gpsState = result,
+                    lokasiKeterangan = autoLocationName,
+                    idLokasi = autoLocationId
+                )
+            }
         }
     }
 
