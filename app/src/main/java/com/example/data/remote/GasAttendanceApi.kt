@@ -56,6 +56,8 @@ class GasAttendanceApi(
             if (payload.waktuAbsen.isNotBlank()) put("waktuAbsen", payload.waktuAbsen)
             if (payload.waktuMasuk.isNotBlank()) put("waktuMasuk", payload.waktuMasuk)
             if (payload.waktuPulang.isNotBlank()) put("waktuPulang", payload.waktuPulang)
+            if (payload.isCrossDay) put("lintasHari", true)
+            if (payload.shiftDateKey.isNotBlank()) put("shiftTanggal", payload.shiftDateKey)
         }
 
         try {

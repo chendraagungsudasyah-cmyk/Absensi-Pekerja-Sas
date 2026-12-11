@@ -1,11 +1,18 @@
 package com.example
 
 import com.example.data.config.AttendanceConfig
+import com.example.data.model.AttendanceLogEntry
+import com.example.data.model.LeaveQuotaSummary
+import com.example.data.model.LeaveRequestEntry
+import com.example.data.model.SheetEmployee
+import com.example.data.util.AttendanceSessionResolver
 import com.example.data.util.CsvParser
 import com.example.data.util.Haversine
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class ExampleUnitTest {
     @Test
@@ -165,5 +172,208 @@ class ExampleUnitTest {
         assertFalse("User A (50m radius) should be outside radius", distA <= userA.siteRadiusMeter!!)
         assertTrue("User B (150m radius) should be within radius", distB <= userB.siteRadiusMeter!!)
     }
-}
 
+    private fun createLog(
+        id: String,
+        dateKey: String,
+        timeLabel: String,
+        jenisAbsen: String,
+        shift: String = "malam"
+    ) = AttendanceLogEntry(
+        id = id,
+        dateKey = dateKey,
+        timeLabel = timeLabel,
+        idPegawai = "SAS005",
+        nama = "BHIMA ANANTA W.",
+        role = "Petugas",
+        jenisAbsen = jenisAbsen,
+        shift = shift,
+        lokasiKeterangan = "Pos Keluar Plaza BRI",
+        koordinat = "-7.273100, 112.741800",
+        jarakMeter = 12.0,
+        isWithinRadius = true
+    )
+
+    private fun parseDateTimeMs(dateTime: String): Long {
+        return SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).parse(dateTime)!!.time
+    }
+
+    @Test
+    fun testCrossDaySession_activePastMidnight_allowsPulangAndLocksMasuk() {
+        val logs = listOf(
+            createLog("1", "2026-12-10", "21:30:00", "Masuk", "malam")
+        )
+        val nowMs = parseDateTimeMs("2026-12-11 02:15:00")
+
+        val status = AttendanceSessionResolver.resolveCurrentStatus(logs, nowMs)
+        assertNotNull(status.activeMasuk)
+        assertEquals("2026-12-10", status.activeMasuk?.dateKey)
+        assertNull(status.displayPulang)
+        assertTrue(status.isCrossDay)
+        assertFalse("Masuk must stay locked while cross-day shift is open", status.canClockIn)
+        assertTrue("Pulang must remain enabled across midnight", status.canClockOut)
+    }
+
+    @Test
+    fun testCrossDaySession_completedToday_pairsWithMasukAndAllowsNextNightShift() {
+        val logs = listOf(
+            createLog("2", "2026-12-11", "06:05:00", "Pulang", "malam"),
+            createLog("1", "2026-12-10", "21:30:00", "Masuk", "malam")
+        )
+        val sessions = AttendanceSessionResolver.pairSessions(logs)
+        assertEquals(1, sessions.size)
+        assertEquals("2026-12-10", sessions[0].sessionDateKey)
+        assertTrue(sessions[0].isCrossDay)
+        assertEquals("21:30:00", sessions[0].masuk?.timeLabel)
+        assertEquals("06:05:00", sessions[0].pulang?.timeLabel)
+
+        val nowMorning = parseDateTimeMs("2026-12-11 06:10:00")
+        val statusMorning = AttendanceSessionResolver.resolveCurrentStatus(logs, nowMorning)
+        assertNull(statusMorning.activeMasuk)
+        assertEquals("2026-12-10", statusMorning.displayMasuk?.dateKey)
+        assertEquals("2026-12-11", statusMorning.displayPulang?.dateKey)
+        assertTrue(statusMorning.isCrossDay)
+        assertEquals("20:00", statusMorning.kerjaBagusUntilLabel)
+        assertFalse("Pulang should be disabled after cross-day Pulang", statusMorning.canClockOut)
+        assertTrue("Masuk should be available for starting a consecutive night shift", statusMorning.canClockIn)
+
+        val justBeforeCutoff = parseDateTimeMs("2026-12-11 19:59:59")
+        val statusBeforeCutoff = AttendanceSessionResolver.resolveCurrentStatus(logs, justBeforeCutoff)
+        assertNotNull("Kerja Bagus card should still appear before H-2h (20:00)", statusBeforeCutoff.displayPulang)
+        assertTrue(statusBeforeCutoff.isCrossDay)
+
+        val atCutoff = parseDateTimeMs("2026-12-11 20:00:00")
+        val statusAtCutoff = AttendanceSessionResolver.resolveCurrentStatus(logs, atCutoff)
+        assertNull("Kerja Bagus card should hide at H-2h (20:00) before 22:00 night shift", statusAtCutoff.displayPulang)
+        assertNull(statusAtCutoff.displayMasuk)
+        assertFalse(statusAtCutoff.isCrossDay)
+        assertTrue(statusAtCutoff.canClockIn)
+        assertTrue(statusAtCutoff.canClockOut)
+    }
+
+    @Test
+    fun testCrossDaySession_customNightStartHour_usesTwoHourCutoff() {
+        val logs = listOf(
+            createLog("1", "2026-12-10", "20:00:00", "Masuk", "lembur_malam"),
+            createLog("2", "2026-12-11", "04:00:00", "Pulang", "lembur_malam")
+        )
+        val beforeCutoff = parseDateTimeMs("2026-12-11 17:59:00")
+        val statusVisible = AttendanceSessionResolver.resolveCurrentStatus(logs, beforeCutoff)
+        assertNotNull(statusVisible.displayPulang)
+        assertEquals("18:00", statusVisible.kerjaBagusUntilLabel)
+
+        val atCutoff = parseDateTimeMs("2026-12-11 18:00:00")
+        val statusHidden = AttendanceSessionResolver.resolveCurrentStatus(logs, atCutoff)
+        assertNull(statusHidden.displayPulang)
+        assertTrue(statusHidden.canClockIn)
+    }
+
+    @Test
+    fun testCrossDaySession_over24Hours_doesNotPairOrLock() {
+        val logs = listOf(
+            createLog("1", "2026-12-09", "21:00:00", "Masuk", "malam"),
+            createLog("2", "2026-12-11", "06:00:00", "Pulang", "malam")
+        )
+        val sessions = AttendanceSessionResolver.pairSessions(logs)
+        assertEquals(2, sessions.size)
+        assertNull(sessions[0].pulang)
+        assertNull(sessions[1].masuk)
+        assertFalse(sessions[0].isCrossDay)
+        assertFalse(sessions[1].isCrossDay)
+    }
+
+    @Test
+    fun testBundledCsv_sas005CrossDayNightShift_pairedCorrectly() {
+        val candidates = listOf(
+            File("src/main/assets/absensi_sas.csv"),
+            File("app/src/main/assets/absensi_sas.csv")
+        )
+        val csvFile = candidates.first { it.exists() }
+        val logs = CsvParser.parseAttendanceLogs(csvFile.readText())
+            .filter { it.idPegawai == "SAS005" }
+
+        val sessions = AttendanceSessionResolver.pairSessions(logs)
+        val sep30Session = sessions.firstOrNull { it.sessionDateKey == "2026-09-30" }
+        assertNotNull("Expected cross-day night shift session on 2026-09-30", sep30Session)
+        assertTrue(sep30Session!!.isCrossDay)
+        assertEquals("2026-09-30", sep30Session.masuk?.dateKey)
+        assertEquals("2026-10-01", sep30Session.pulang?.dateKey)
+    }
+
+    @Test
+    fun testLeaveQuotaSummary_calculatesTotalTakenAndRemaining() {
+        val employee = SheetEmployee(
+            idPegawai = "SAS005",
+            nama = "BHIMA ANANTA W.",
+            annualLeaveQuota = 12
+        )
+        val leaveRequests = listOf(
+            LeaveRequestEntry(
+                id = "lv1",
+                leaveType = "Cuti Tahunan",
+                startDate = "2026-12-01",
+                endDate = "2026-12-03",
+                totalDays = 3,
+                idPegawai = "SAS005",
+                nama = "BHIMA ANANTA W.",
+                role = "Petugas",
+                replacementOfficer = "",
+                emergencyContact = "0812",
+                reason = "Keperluan keluarga",
+                approvalStatus = "Menunggu Persetujuan"
+            ),
+            LeaveRequestEntry(
+                id = "lv2",
+                leaveType = "Cuti Tahunan",
+                startDate = "2026-12-05",
+                endDate = "2026-12-06",
+                totalDays = 2,
+                idPegawai = "SAS005",
+                nama = "BHIMA ANANTA W.",
+                role = "Petugas",
+                replacementOfficer = "",
+                emergencyContact = "0812",
+                reason = "Dibatalkan",
+                approvalStatus = "Ditolak"
+            ),
+            LeaveRequestEntry(
+                id = "lv3",
+                leaveType = "Cuti Tahunan",
+                startDate = "2026-12-07",
+                endDate = "2026-12-08",
+                totalDays = 2,
+                idPegawai = "SAS003",
+                nama = "DIAN SAPUTRA",
+                role = "Petugas",
+                replacementOfficer = "",
+                emergencyContact = "0813",
+                reason = "Lainnya",
+                approvalStatus = "Disetujui"
+            )
+        )
+
+        val summary = LeaveQuotaSummary.calculate("SAS005", employee, leaveRequests)
+        assertEquals(12, summary.totalDays)
+        assertEquals(3, summary.takenDays)
+        assertEquals(9, summary.remainingDays)
+        assertEquals(25, summary.usagePercent)
+    }
+
+    @Test
+    fun testCsvParser_parsesOptionalLeaveQuotaColumns() {
+        val usersCsv = """
+            ID Pegawai,Nama,Role,ID Lokasi,Shift,Total Cuti,Cuti Diambil
+            SAS001,CHENDRA AGUNG SUDASYAH,SPV,LOK01,shift1019,14,4
+        """.trimIndent()
+
+        val employees = CsvParser.parseEmployees(usersCsv)
+        assertEquals(1, employees.size)
+        assertEquals(14, employees[0].annualLeaveQuota)
+        assertEquals(4, employees[0].takenLeaveDaysFromSheet)
+
+        val summary = LeaveQuotaSummary.calculate("SAS001", employees[0], emptyList())
+        assertEquals(14, summary.totalDays)
+        assertEquals(4, summary.takenDays)
+        assertEquals(10, summary.remainingDays)
+    }
+}

@@ -12,6 +12,10 @@ object AttendanceConfig {
     const val OVERTIME_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw?usp=drive_link"
 
     const val SHIFT_MOBILE = "Mobile"
+    const val NIGHT_SHIFT_START_HOUR = 22
+    const val NIGHT_SHIFT_START_MINUTE = 0
+    const val CROSS_DAY_CARD_CUTOFF_HOURS_BEFORE_WORK = 2
+    const val DEFAULT_ANNUAL_LEAVE_QUOTA = 12
 
     val roles = listOf("Petugas", "Team Leader", "SPV", "Koordinator", "Admin")
     val attendanceTypes = listOf("Masuk", "Pulang")
@@ -92,6 +96,18 @@ object AttendanceConfig {
             "st3", "st 3" -> "st3"
             "mobile", "mobile (bebas radius)" -> SHIFT_MOBILE
             else -> clean
+        }
+    }
+
+    fun getShiftStartTime(shiftId: String): Pair<Int, Int>? {
+        return when (normalizeShiftId(shiftId)) {
+            "pagi", "st1" -> 6 to 0
+            "shift0716", "st3" -> 7 to 0
+            "shift1019" -> 10 to 0
+            "st2" -> 12 to 0
+            "sore" -> 14 to 0
+            "malam" -> NIGHT_SHIFT_START_HOUR to NIGHT_SHIFT_START_MINUTE
+            else -> null
         }
     }
 

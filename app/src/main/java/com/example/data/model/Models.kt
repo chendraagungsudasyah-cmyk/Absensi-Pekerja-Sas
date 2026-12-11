@@ -46,8 +46,53 @@ data class SheetEmployee(
     val siteName: String? = null,
     val siteRadiusMeter: Double? = null,
     val attendanceCount: Int = 0,
-    val password: String? = null
+    val password: String? = null,
+    val annualLeaveQuota: Int = com.example.data.config.AttendanceConfig.DEFAULT_ANNUAL_LEAVE_QUOTA,
+    val takenLeaveDaysFromSheet: Int? = null
 )
+
+data class LeaveQuotaSummary(
+    val totalDays: Int,
+    val takenDays: Int,
+    val remainingDays: Int
+) {
+    val usageRatio: Float
+        get() = if (totalDays > 0) (takenDays.toFloat() / totalDays.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val usagePercent: Int
+        get() = (usageRatio * 100f).toInt().coerceIn(0, 100)
+
+    companion object {
+        fun calculate(
+            employeeId: String,
+            matchedEmployee: SheetEmployee?,
+            leaveRequests: List<LeaveRequestEntry>
+        ): LeaveQuotaSummary {
+            val totalQuota = (matchedEmployee?.annualLeaveQuota
+                ?: com.example.data.config.AttendanceConfig.DEFAULT_ANNUAL_LEAVE_QUOTA)
+                .coerceAtLeast(0)
+
+            val localTakenDays = leaveRequests
+                .asSequence()
+                .filter { entry ->
+                    (employeeId.isBlank() || entry.idPegawai.isBlank() || entry.idPegawai.equals(employeeId, ignoreCase = true)) &&
+                        !entry.approvalStatus.contains("ditolak", ignoreCase = true) &&
+                        !entry.approvalStatus.contains("rejected", ignoreCase = true)
+                }
+                .sumOf { it.totalDays.coerceAtLeast(0) }
+
+            val sheetTaken = matchedEmployee?.takenLeaveDaysFromSheet?.coerceAtLeast(0)
+            val taken = if (sheetTaken != null) maxOf(sheetTaken, localTakenDays) else localTakenDays
+            val remaining = (totalQuota - taken).coerceAtLeast(0)
+
+            return LeaveQuotaSummary(
+                totalDays = totalQuota,
+                takenDays = taken,
+                remainingDays = remaining
+            )
+        }
+    }
+}
 
 sealed class GpsUiState {
     object PermissionRequired : GpsUiState()
@@ -91,7 +136,9 @@ data class AttendancePayload(
     val tanggal: String = "",
     val waktuAbsen: String = "",
     val waktuMasuk: String = "",
-    val waktuPulang: String = ""
+    val waktuPulang: String = "",
+    val isCrossDay: Boolean = false,
+    val shiftDateKey: String = ""
 )
 
 data class AttendanceLogEntry(

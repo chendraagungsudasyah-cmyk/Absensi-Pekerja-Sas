@@ -205,6 +205,8 @@ object CsvParser {
         val lngIdx = findColumn(normHeader, "longitude", "lng", "lon", "sitelongitude")
         val radIdx = findColumn(normHeader, "radius", "radiusmeter", "siteradiusmeter", "maxradius")
         val passIdx = findColumn(normHeader, "password", "pass", "pwd", "pin", "sandi")
+        val totalCutiIdx = findColumn(normHeader, "totalcuti", "jatahcuti", "kuotacuti", "cuti", "leavequota", "annualleave")
+        val takenCutiIdx = findColumn(normHeader, "cutidiambil", "cutisudahdiambil", "sudahdiambil", "leavetaken", "takenleave")
 
         val employeeMap = mutableMapOf<String, EmployeeBuilder>()
 
@@ -234,6 +236,9 @@ object CsvParser {
                 val lng = row.getOrNull(lngIdx)?.trim()?.replace(",", ".")?.toDoubleOrNull() ?: matchedSite?.longitude
                 val rad = row.getOrNull(radIdx)?.trim()?.toDoubleOrNull() ?: matchedSite?.radiusMeter
                 val pass = row.getOrNull(passIdx)?.trim()?.ifEmpty { null }
+                val totalCuti = row.getOrNull(totalCutiIdx)?.trim()?.toIntOrNull()
+                    ?: AttendanceConfig.DEFAULT_ANNUAL_LEAVE_QUOTA
+                val takenCuti = row.getOrNull(takenCutiIdx)?.trim()?.toIntOrNull()
 
                 employeeMap[id] = EmployeeBuilder(
                     id = id,
@@ -247,6 +252,8 @@ object CsvParser {
                     siteLng = lng,
                     siteRadius = rad,
                     password = pass,
+                    annualLeaveQuota = totalCuti,
+                    takenLeaveDays = takenCuti,
                     count = 1
                 )
             }
@@ -314,7 +321,9 @@ object CsvParser {
                 siteName = it.siteName?.ifEmpty { null } ?: fallbackLoc.ifEmpty { null },
                 siteRadiusMeter = it.siteRadius,
                 attendanceCount = it.count,
-                password = it.password
+                password = it.password,
+                annualLeaveQuota = it.annualLeaveQuota,
+                takenLeaveDaysFromSheet = it.takenLeaveDays
             )
         }.sortedBy { it.idPegawai }
     }
@@ -549,6 +558,8 @@ object CsvParser {
         var siteLng: Double? = null,
         var siteRadius: Double? = null,
         var password: String? = null,
+        var annualLeaveQuota: Int = AttendanceConfig.DEFAULT_ANNUAL_LEAVE_QUOTA,
+        var takenLeaveDays: Int? = null,
         var count: Int = 0
     )
 }

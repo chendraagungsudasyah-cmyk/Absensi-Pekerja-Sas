@@ -9,6 +9,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.*
 import com.example.data.repository.AttendanceRepository
+import com.example.data.util.AttendanceSessionResolver
 import com.example.data.util.CsvParser
 import com.example.data.util.SelfieProcessor
 import kotlinx.coroutines.Dispatchers
@@ -110,14 +111,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 fallbackLocation = savedLocation
             )
 
-            val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-            val todayMasuk = history.find {
-                it.idPegawai.equals(savedId, ignoreCase = true) &&
-                    it.dateKey == todayDateKey &&
-                    it.jenisAbsen.equals("Masuk", ignoreCase = true)
-            }
-            val initialShift = if (todayMasuk != null && todayMasuk.shift.isNotBlank()) {
-                todayMasuk.shift
+            val userHistory = history.filter { it.idPegawai.equals(savedId, ignoreCase = true) }
+            val currentShiftStatus = AttendanceSessionResolver.resolveCurrentStatus(userHistory)
+            val activeOrTodayMasuk = currentShiftStatus.activeMasuk ?: currentShiftStatus.displayMasuk
+            val initialShift = if (activeOrTodayMasuk != null && activeOrTodayMasuk.shift.isNotBlank()) {
+                activeOrTodayMasuk.shift
             } else {
                 savedShift
             }
@@ -318,29 +316,22 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         if (currentState.isCheckingLocation || currentState.isSubmitting) return
 
         val role = currentState.role
-        val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-        val todayMasuk = currentState.attendanceHistory.find {
-            it.idPegawai.equals(currentState.employeeId, ignoreCase = true) &&
-                it.dateKey == todayDateKey &&
-                it.jenisAbsen.equals("Masuk", ignoreCase = true)
+        val userLogs = currentState.attendanceHistory.filter {
+            it.idPegawai.equals(currentState.employeeId, ignoreCase = true)
         }
+        val shiftStatus = AttendanceSessionResolver.resolveCurrentStatus(userLogs)
 
-        if (jenisAbsen.equals("Masuk", ignoreCase = true) && todayMasuk != null) {
+        if (jenisAbsen.equals("Masuk", ignoreCase = true) && !shiftStatus.canClockIn) {
             return
         }
 
-        val todayPulang = currentState.attendanceHistory.find {
-            it.idPegawai.equals(currentState.employeeId, ignoreCase = true) &&
-                it.dateKey == todayDateKey &&
-                it.jenisAbsen.equals("Pulang", ignoreCase = true)
-        }
-
-        if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayPulang != null) {
+        if (jenisAbsen.equals("Pulang", ignoreCase = true) && !shiftStatus.canClockOut) {
             return
         }
 
-        val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayMasuk != null && todayMasuk.shift.isNotBlank()) {
-            todayMasuk.shift
+        val activeMasuk = shiftStatus.activeMasuk
+        val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && activeMasuk != null && activeMasuk.shift.isNotBlank()) {
+            activeMasuk.shift
         } else if (currentState.shift.isNotBlank()) {
             currentState.shift
         } else {
@@ -584,6 +575,14 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val isMasuk = state.jenisAbsen.equals("Masuk", ignoreCase = true)
         val isPulang = state.jenisAbsen.equals("Pulang", ignoreCase = true)
 
+        val userLogs = state.attendanceHistory.filter {
+            it.idPegawai.equals(state.employeeId, ignoreCase = true)
+        }
+        val activeShiftStatus = AttendanceSessionResolver.resolveCurrentStatus(userLogs, now.time)
+        val openMasuk = activeShiftStatus.activeMasuk
+        val isCrossDayPulang = isPulang && openMasuk != null && openMasuk.dateKey != dateKey
+        val shiftDateKey = if (isCrossDayPulang && openMasuk != null) openMasuk.dateKey else dateKey
+
         val payload = AttendancePayload(
             idPegawai = state.employeeId,
             nama = state.nama,
@@ -602,7 +601,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             tanggal = dateKey,
             waktuAbsen = timeLabel,
             waktuMasuk = if (isMasuk) timeLabel else "",
-            waktuPulang = if (isPulang) timeLabel else ""
+            waktuPulang = if (isPulang) timeLabel else "",
+            isCrossDay = isCrossDayPulang,
+            shiftDateKey = shiftDateKey
         )
 
         _uiState.update { it.copy(isSubmitting = true) }
@@ -654,6 +655,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                         if (isPulang) kerjaBagusGreeting else "Absen Masuk Terkirim!"
                     } else "Pemberitahuan",
                     message = when {
+                        result.isOk && isCrossDayPulang && openMasuk != null ->
+                            "$kerjaBagusGreeting Absen pulang lintas hari ($timeLabel WIB) untuk shift ${AttendanceSessionResolver.formatShortDate(openMasuk.dateKey)} di ${target.namaLokasi} telah dikirim otomatis ke database!"
                         result.isOk && isPulang ->
                             "$kerjaBagusGreeting Foto & waktu pulang ($timeLabel WIB) di ${target.namaLokasi} telah dikirim otomatis ke database. Selamat beristirahat!"
                         result.isOk ->

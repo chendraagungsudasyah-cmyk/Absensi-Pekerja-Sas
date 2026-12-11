@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.*
+import com.example.data.util.AttendanceSessionResolver
 import com.example.data.util.Haversine
 import com.example.ui.components.CameraSelfieView
 import com.example.ui.components.WorkerTopHeader
@@ -148,31 +149,35 @@ private fun AttendanceHomeView(
     onLogout: () -> Unit,
     onDismissRadiusAlert: () -> Unit
 ) {
-    // Update date string infrequently (every 30s) so the entire screen never recomposes every second
-    val todayDateStr by produceState(
-        initialValue = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-    ) {
+    // Update date & minute bucket infrequently (every 30s) so H-2h cross-day cutoff updates cleanly
+    val timeTickMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
             kotlinx.coroutines.delay(30_000)
-            val latest = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-            if (value != latest) value = latest
+            value = System.currentTimeMillis()
         }
+    }
+    val todayDateStr = remember(timeTickMs / 60_000L) {
+        SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date(timeTickMs))
     }
 
     val userLogs = remember(uiState.attendanceHistory, uiState.employeeId) {
         uiState.attendanceHistory.filter { it.idPegawai.equals(uiState.employeeId, ignoreCase = true) }
     }
-    val todayLogs = remember(userLogs, todayDateStr) {
-        userLogs.filter { it.dateKey == todayDateStr }
+    val shiftStatus = remember(userLogs, timeTickMs) {
+        AttendanceSessionResolver.resolveCurrentStatus(userLogs, timeTickMs)
     }
-    val masukEntry = remember(todayLogs) {
-        todayLogs.find { it.jenisAbsen.equals("Masuk", ignoreCase = true) }
+    val masukEntry = shiftStatus.displayMasuk
+    val pulangEntry = shiftStatus.displayPulang
+    val isMasukDone = !shiftStatus.canClockIn
+    val isPulangDone = !shiftStatus.canClockOut
+    val isWorkingActive = shiftStatus.activeMasuk != null
+    val isShiftCompletedBanner = pulangEntry != null
+    val isCrossDayShift = shiftStatus.isCrossDay
+    val masukDateLabel = remember(masukEntry, todayDateStr) {
+        if (masukEntry != null && masukEntry.dateKey != todayDateStr) {
+            AttendanceSessionResolver.formatShortDate(masukEntry.dateKey)
+        } else ""
     }
-    val pulangEntry = remember(todayLogs) {
-        todayLogs.find { it.jenisAbsen.equals("Pulang", ignoreCase = true) }
-    }
-    val isMasukDone = masukEntry != null
-    val isPulangDone = pulangEntry != null
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val firstName = remember(uiState.nama) {
@@ -196,13 +201,14 @@ private fun AttendanceHomeView(
         val daysOfWeek = listOf("Minggu", "Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu")
         val monthsShort = listOf("Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des")
         val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val pairedSessions = AttendanceSessionResolver.pairSessions(userLogs)
 
         val calendarKeys = (0..6).map { offset ->
             val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -offset) }
             dateFormat.format(cal.time)
         }
 
-        val dbDatesWithLogs = userLogs.map { it.dateKey }.distinct().sortedDescending()
+        val dbDatesWithLogs = pairedSessions.map { it.sessionDateKey }.distinct().sortedDescending()
         val activeDaysFromDb = dbDatesWithLogs.take(7)
 
         val targetDateKeys = if (activeDaysFromDb.isNotEmpty() && !calendarKeys.any { it in dbDatesWithLogs }) {
@@ -212,9 +218,9 @@ private fun AttendanceHomeView(
         }
 
         targetDateKeys.map { dateKey ->
-            val dayLogs = userLogs.filter { it.dateKey == dateKey }
-            val masuk = dayLogs.find { it.jenisAbsen.equals("Masuk", ignoreCase = true) }
-            val pulang = dayLogs.find { it.jenisAbsen.equals("Pulang", ignoreCase = true) }
+            val daySession = pairedSessions.lastOrNull { it.sessionDateKey == dateKey }
+            val masuk = daySession?.masuk
+            val pulang = daySession?.pulang
 
             val parsedCal = Calendar.getInstance().apply {
                 try {
@@ -238,7 +244,8 @@ private fun AttendanceHomeView(
                 dateTitle = dateTitle,
                 isToday = (dateKey == todayDateStr),
                 masuk = masuk,
-                pulang = pulang
+                pulang = pulang,
+                isCrossDay = daySession?.isCrossDay == true
             )
         }
     }
@@ -350,110 +357,33 @@ private fun AttendanceHomeView(
                     }
                 }
 
-                // 2. Notification / Kerja Bagus Banner
-                if (isMasukDone) {
+                // 2. Notification / Horizontal Progress Bar / Kerja Bagus Banner (supports cross-day shifts)
+                if (isShiftCompletedBanner || isWorkingActive) {
                     item(key = "attendance_status_banner") {
                         AnimatedVisibility(
-                            visible = isMasukDone,
+                            visible = isShiftCompletedBanner || isWorkingActive,
                             enter = fadeIn() + expandVertically(),
                             exit = fadeOut() + shrinkVertically()
                         ) {
-                            if (isPulangDone && pulangEntry != null) {
-                                Card(
+                            if (isShiftCompletedBanner && pulangEntry != null) {
+                                KerjaBagusCard(
+                                    firstName = firstName,
+                                    masukEntry = masukEntry,
+                                    pulangEntry = pulangEntry,
+                                    masukDateLabel = masukDateLabel,
+                                    isCrossDay = isCrossDayShift,
+                                    kerjaBagusUntilLabel = shiftStatus.kerjaBagusUntilLabel,
                                     modifier = Modifier
                                         .widthIn(max = 640.dp)
-                                        .fillMaxWidth(),
-                                    shape = RoundedCornerShape(20.dp),
-                                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp),
-                                    border = BorderStroke(1.dp, Color(0xFF6EE7B7).copy(alpha = 0.55f))
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(
-                                                brush = Brush.verticalGradient(
-                                                    colors = listOf(
-                                                        Color(0xFF10B981),
-                                                        Color(0xFF059669),
-                                                        Color(0xFF047857)
-                                                    )
-                                                )
-                                            )
-                                            .padding(horizontal = 20.dp, vertical = 18.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .background(Color.White.copy(alpha = 0.22f), CircleShape),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.CheckCircle,
-                                                    contentDescription = "Kerja Bagus",
-                                                    tint = Color.White,
-                                                    modifier = Modifier.size(26.dp)
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Text(
-                                                text = if (firstName.isNotEmpty()) "Kerja Bagus, $firstName!" else "Kerja Bagus!",
-                                                modifier = Modifier.fillMaxWidth(),
-                                                textAlign = TextAlign.Center,
-                                                fontSize = 18.sp,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color.White,
-                                                letterSpacing = 0.3.sp
-                                            )
-                                            Spacer(modifier = Modifier.height(5.dp))
-                                            Text(
-                                                text = "Tugas hari ini telah selesai.\nAbsen pulang tercatat pukul ${pulangEntry.timeLabel} WIB, selamat beristirahat!",
-                                                modifier = Modifier.fillMaxWidth(),
-                                                textAlign = TextAlign.Center,
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Medium,
-                                                color = Color.White.copy(alpha = 0.92f),
-                                                lineHeight = 17.sp
-                                            )
-                                            Spacer(modifier = Modifier.height(10.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(20.dp),
-                                                color = Color.White.copy(alpha = 0.22f)
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.DoneAll,
-                                                        contentDescription = null,
-                                                        tint = Color.White,
-                                                        modifier = Modifier.size(14.dp)
-                                                    )
-                                                    Text(
-                                                        text = if (masukEntry != null) {
-                                                            "Masuk ${masukEntry.timeLabel} • Pulang ${pulangEntry.timeLabel}"
-                                                        } else {
-                                                            "Kehadiran Hari Ini Lengkap"
-                                                        },
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.White
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if (masukEntry != null) {
+                                        .fillMaxWidth()
+                                )
+                            } else if (isWorkingActive && shiftStatus.activeMasuk != null) {
+                                val activeMasuk = shiftStatus.activeMasuk
                                 AttendanceProgressStepperCard(
-                                    masukTime = masukEntry.timeLabel,
-                                    lokasi = masukEntry.lokasiKeterangan.ifBlank { namaLokasiDisplay },
+                                    masukTime = activeMasuk.timeLabel,
+                                    masukDateLabel = if (isCrossDayShift) AttendanceSessionResolver.formatShortDate(activeMasuk.dateKey) else "",
+                                    isCrossDay = isCrossDayShift,
+                                    lokasi = activeMasuk.lokasiKeterangan.ifBlank { namaLokasiDisplay },
                                     modifier = Modifier
                                         .widthIn(max = 640.dp)
                                         .fillMaxWidth()
@@ -588,6 +518,7 @@ private fun AttendanceHomeView(
                                     Text(
                                         text = when {
                                             isCheckingMasuk -> "Cek radius..."
+                                            isMasukDone && masukEntry != null && isCrossDayShift -> "Masuk $masukDateLabel (${masukEntry.timeLabel})"
                                             isMasukDone && masukEntry != null -> "Sudah Absen (${masukEntry.timeLabel})"
                                             else -> "Ambil Foto"
                                         },
@@ -609,7 +540,7 @@ private fun AttendanceHomeView(
                                     val greeting = if (firstName.isNotEmpty()) "Kerja bagus, $firstName!" else "Kerja bagus!"
                                     Toast.makeText(
                                         context,
-                                        "$greeting Anda sudah melakukan Absen Pulang hari ini pada pukul ${pulangEntry.timeLabel} WIB. Selamat beristirahat!",
+                                        "$greeting Anda sudah melakukan Absen Pulang pada pukul ${pulangEntry.timeLabel} WIB. Selamat beristirahat!",
                                         Toast.LENGTH_SHORT
                                     ).show()
                                 } else if (!uiState.isCheckingLocation && !uiState.isSubmitting) {
@@ -629,21 +560,21 @@ private fun AttendanceHomeView(
                             colors = CardDefaults.cardColors(
                                 containerColor = when {
                                     isPulangDone -> Color(0xFFF1F5F9)
-                                    isMasukDone -> Color(0xFF015AAA)
+                                    isWorkingActive -> Color(0xFF015AAA)
                                     else -> Color(0xFF003D73)
                                 }
                             ),
                             elevation = CardDefaults.cardElevation(
                                 defaultElevation = when {
                                     isPulangDone -> 0.dp
-                                    isMasukDone -> 4.dp
+                                    isWorkingActive -> 4.dp
                                     else -> 2.dp
                                 },
                                 pressedElevation = if (isPulangDone) 0.dp else 1.dp
                             ),
                             border = when {
                                 isPulangDone -> BorderStroke(1.2.dp, Color(0xFFCBD5E1))
-                                isMasukDone -> BorderStroke(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.6f))
+                                isWorkingActive -> BorderStroke(1.2.dp, Color(0xFF38BDF8).copy(alpha = 0.6f))
                                 else -> null
                             }
                         ) {
@@ -706,13 +637,13 @@ private fun AttendanceHomeView(
                                                     modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                                 )
                                             }
-                                        } else if (isMasukDone) {
+                                        } else if (isWorkingActive) {
                                             Surface(
                                                 shape = RoundedCornerShape(6.dp),
                                                 color = Color(0xFF38BDF8)
                                             ) {
                                                 Text(
-                                                    text = "SIAP",
+                                                    text = if (isCrossDayShift) "LINTAS HARI" else "SIAP",
                                                     fontSize = 8.sp,
                                                     fontWeight = FontWeight.Bold,
                                                     color = Color(0xFF003D73),
@@ -740,21 +671,23 @@ private fun AttendanceHomeView(
                     }
                 }
 
-                // 4. Today's Attendance Summary Card
+                // 4. Today's / Active Shift Attendance Summary Card
                 item(key = "today_summary_card") {
                     val todayStatusLabel = when {
-                        isMasukDone && isPulangDone -> "Lengkap"
-                        isMasukDone -> "Bertugas"
+                        isShiftCompletedBanner && isCrossDayShift -> "Lintas Hari"
+                        isShiftCompletedBanner -> "Lengkap"
+                        isWorkingActive && isCrossDayShift -> "Lintas Hari"
+                        isWorkingActive -> "Bertugas"
                         else -> "Belum Absen"
                     }
                     val todayStatusBg = when {
-                        isMasukDone && isPulangDone -> Color(0xFFDCFCE7)
-                        isMasukDone -> Color(0xFFE0F2FE)
+                        isShiftCompletedBanner -> Color(0xFFDCFCE7)
+                        isWorkingActive -> Color(0xFFE0F2FE)
                         else -> Color(0xFFF1F5F9)
                     }
                     val todayStatusFg = when {
-                        isMasukDone && isPulangDone -> Color(0xFF166534)
-                        isMasukDone -> Color(0xFF015AAA)
+                        isShiftCompletedBanner -> Color(0xFF166534)
+                        isWorkingActive -> Color(0xFF015AAA)
                         else -> Color(0xFF64748B)
                     }
 
@@ -774,7 +707,7 @@ private fun AttendanceHomeView(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Ringkasan Hari Ini",
+                                    text = if (isCrossDayShift) "Ringkasan Shift Lintas Hari" else "Ringkasan Hari Ini",
                                     fontSize = 14.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF0F172A)
@@ -823,7 +756,13 @@ private fun AttendanceHomeView(
                                         color = if (masukEntry != null) Color(0xFF16A34A) else Color(0xFF0F172A)
                                     )
                                     Text(
-                                        text = masukEntry?.lokasiKeterangan?.ifEmpty { "Masuk" } ?: "Belum absen",
+                                        text = when {
+                                            masukEntry != null && masukDateLabel.isNotEmpty() ->
+                                                "$masukDateLabel • ${masukEntry.lokasiKeterangan.ifEmpty { "Masuk" }}"
+                                            masukEntry != null ->
+                                                masukEntry.lokasiKeterangan.ifEmpty { "Masuk" }
+                                            else -> "Belum absen"
+                                        },
                                         fontSize = 11.sp,
                                         color = Color(0xFF64748B),
                                         maxLines = 1,
@@ -1108,8 +1047,250 @@ private fun LiveClockLocationCard(
 }
 
 @Composable
+private fun KerjaBagusCard(
+    firstName: String,
+    masukEntry: AttendanceLogEntry?,
+    pulangEntry: AttendanceLogEntry,
+    masukDateLabel: String,
+    isCrossDay: Boolean,
+    kerjaBagusUntilLabel: String?,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.testTag("kerja_bagus_card"),
+        shape = RoundedCornerShape(22.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        border = BorderStroke(1.2.dp, Color(0xFF86EFAC)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xFFECFDF5),
+                            Color(0xFFF7FEE7).copy(alpha = 0.45f),
+                            Color.White
+                        )
+                    )
+                )
+        ) {
+            // Subtle crisp emerald-to-teal top accent strip
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.5.dp)
+                    .background(
+                        brush = Brush.horizontalGradient(
+                            colors = listOf(
+                                Color(0xFF16A34A),
+                                Color(0xFF10B981),
+                                Color(0xFF34D399)
+                            )
+                        )
+                    )
+            )
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Layered circular check badge
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .background(Color(0xFFDCFCE7), CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .background(Color(0xFF16A34A), CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Kerja Bagus",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFFDCFCE7)
+                ) {
+                    Text(
+                        text = if (isCrossDay) "SHIFT LINTAS HARI SELESAI" else "SHIFT HARI INI SELESAI",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF15803D),
+                        letterSpacing = 0.5.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Text(
+                    text = if (firstName.isNotEmpty()) "Kerja Bagus, $firstName!" else "Kerja Bagus!",
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFF064E3B),
+                    letterSpacing = 0.2.sp
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Text(
+                    text = if (isCrossDay) {
+                        "Shift lintas hari telah selesai. Selamat beristirahat!"
+                    } else {
+                        "Tugas hari ini telah selesai. Selamat beristirahat!"
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = Color(0xFF475569),
+                    lineHeight = 18.sp
+                )
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Clean two-column time comparison panel
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFF8FAFC),
+                    border = BorderStroke(1.dp, Color(0xFFD1FAE5))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .padding(vertical = 10.dp, horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(Color(0xFF16A34A), CircleShape)
+                                )
+                                Text(
+                                    text = if (isCrossDay && masukDateLabel.isNotEmpty()) {
+                                        "Masuk • $masukDateLabel"
+                                    } else {
+                                        "Masuk"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = masukEntry?.timeLabel ?: "--:--",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF15803D)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .fillMaxHeight()
+                                .padding(vertical = 2.dp)
+                                .background(Color(0xFFD1FAE5))
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(Color(0xFF015AAA), CircleShape)
+                                )
+                                Text(
+                                    text = if (isCrossDay) "Pulang (+1H)" else "Pulang",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color(0xFF64748B)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = pulangEntry.timeLabel,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                color = Color(0xFF015AAA)
+                            )
+                        }
+                    }
+                }
+
+                if (isCrossDay && kerjaBagusUntilLabel != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFFECFDF5),
+                        border = BorderStroke(1.dp, Color(0xFFA7F3D0))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = Color(0xFF15803D),
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = "Tampil hingga $kerjaBagusUntilLabel WIB (H-2 jam shift malam)",
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color(0xFF166534)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AttendanceProgressStepperCard(
     masukTime: String,
+    masukDateLabel: String = "",
+    isCrossDay: Boolean = false,
     lokasi: String,
     modifier: Modifier = Modifier
 ) {
@@ -1152,31 +1333,47 @@ private fun AttendanceProgressStepperCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Progres Tugas Hari Ini",
+                    text = if (isCrossDay) "Progres Shift Lintas Hari" else "Progres Tugas Hari Ini",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF0F172A)
                 )
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFFE0F2FE)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (isCrossDay) {
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = Color(0xFFFEF3C7)
+                        ) {
+                            Text(
+                                text = "Lintas Hari",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFB45309),
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFFE0F2FE)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .background(Color(0xFF015AAA), CircleShape)
-                        )
-                        Text(
-                            text = "Sedang Bekerja",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color(0xFF015AAA)
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .background(Color(0xFF015AAA), CircleShape)
+                            )
+                            Text(
+                                text = "Sedang Bekerja",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF015AAA)
+                            )
+                        }
                     }
                 }
             }
@@ -1334,7 +1531,7 @@ private fun AttendanceProgressStepperCard(
                         maxLines = 1
                     )
                     Text(
-                        text = "$masukTime WIB",
+                        text = if (isCrossDay && masukDateLabel.isNotEmpty()) "$masukDateLabel • $masukTime" else "$masukTime WIB",
                         fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFF64748B),
@@ -1937,7 +2134,8 @@ data class DayAttendanceSummary(
     val dateTitle: String,
     val isToday: Boolean,
     val masuk: AttendanceLogEntry?,
-    val pulang: AttendanceLogEntry?
+    val pulang: AttendanceLogEntry?,
+    val isCrossDay: Boolean = false
 )
 
 @Composable
@@ -1960,6 +2158,7 @@ private fun DayAttendanceCard(
         else -> Color(0xFF64748B)
     }
     val statusText = when {
+        hasMasuk && hasPulang && day.isCrossDay -> "Lintas Hari"
         hasMasuk && hasPulang -> "Lengkap"
         hasMasuk -> "Masuk"
         hasPulang -> "Pulang"
@@ -2107,7 +2306,7 @@ private fun DayAttendanceCard(
                             )
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "Pulang",
+                                text = if (day.isCrossDay && hasPulang) "Pulang (+1H)" else "Pulang",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium,
                                 color = Color(0xFF64748B)
