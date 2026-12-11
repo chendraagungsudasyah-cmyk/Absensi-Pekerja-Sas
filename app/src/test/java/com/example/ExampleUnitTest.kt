@@ -132,5 +132,38 @@ class ExampleUnitTest {
         assertEquals("2026-12-09", logs.first().dateKey)
         assertEquals("SAS001", logs.first().idPegawai)
     }
+
+    @Test
+    fun testPerUserLocationRadiusResolution_checksRespectiveRadius() {
+        val locationsCsv = """
+            ID Lokasi,Nama Lokasi,Latitude,Longitude,Radius
+            LOK01,Pos Masuk,-7.272780,112.741040,50
+            LOK02,Pos Keluar Plaza BRI,-7.273100,112.741800,150
+        """.trimIndent()
+
+        val usersCsv = """
+            ID Pegawai,Nama,Role,ID Lokasi,Shift
+            SAS003,DIAN SAPUTRA,Petugas,LOK01,sore
+            SAS005,BHIMA ANANTA W.,Petugas,LOK02,malam
+        """.trimIndent()
+
+        val locations = CsvParser.parseLocations(locationsCsv)
+        val employees = CsvParser.parseEmployees(usersCsv, locations)
+
+        val userA = employees.first { it.idPegawai == "SAS003" }
+        val userB = employees.first { it.idPegawai == "SAS005" }
+
+        assertEquals(50.0, userA.siteRadiusMeter ?: 0.0, 0.1)
+        assertEquals(150.0, userB.siteRadiusMeter ?: 0.0, 0.1)
+
+        // Point ~80m away from LOK01 and ~45m away from LOK02
+        val currentLat = -7.273100
+        val currentLng = 112.741400
+        val distA = Haversine.distanceMeters(currentLat, currentLng, userA.siteLatitude!!, userA.siteLongitude!!)
+        val distB = Haversine.distanceMeters(currentLat, currentLng, userB.siteLatitude!!, userB.siteLongitude!!)
+
+        assertFalse("User A (50m radius) should be outside radius", distA <= userA.siteRadiusMeter!!)
+        assertTrue("User B (150m radius) should be within radius", distB <= userB.siteRadiusMeter!!)
+    }
 }
 

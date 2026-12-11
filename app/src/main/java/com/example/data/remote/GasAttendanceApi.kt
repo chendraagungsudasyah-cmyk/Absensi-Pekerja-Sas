@@ -51,6 +51,11 @@ class GasAttendanceApi(
             put("shift", payload.shift)
             put("imageBase64", payload.imageBase64)
             put("fileName", payload.fileName)
+            if (payload.idLokasi.isNotBlank()) put("idLokasi", payload.idLokasi)
+            if (payload.tanggal.isNotBlank()) put("tanggal", payload.tanggal)
+            if (payload.waktuAbsen.isNotBlank()) put("waktuAbsen", payload.waktuAbsen)
+            if (payload.waktuMasuk.isNotBlank()) put("waktuMasuk", payload.waktuMasuk)
+            if (payload.waktuPulang.isNotBlank()) put("waktuPulang", payload.waktuPulang)
         }
 
         try {

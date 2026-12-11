@@ -41,6 +41,10 @@ data class AttendanceScreenUiState(
     val idLokasi: String = "",
     val lokasiKeterangan: String = "",
     val isRadiusExempt: Boolean = false,
+    val maxRadiusMeter: Double = AttendanceConfig.MAX_RADIUS_METER,
+    val isCheckingLocation: Boolean = false,
+    val checkingJenisAbsen: String? = null,
+    val radiusAlertMessage: String? = null,
     val gpsState: GpsUiState = GpsUiState.Loading,
     val capturedSelfie: CapturedSelfie? = null,
     val isSubmitting: Boolean = false,
@@ -55,6 +59,14 @@ data class AttendanceScreenUiState(
     val hasLocationPermission: Boolean = false,
     val hasCameraPermission: Boolean = false,
     val showHistoryDialog: Boolean = false
+)
+
+private data class AssignedSiteTarget(
+    val idLokasi: String,
+    val namaLokasi: String,
+    val latitude: Double,
+    val longitude: Double,
+    val maxRadiusMeter: Double
 )
 
 class AttendanceViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,6 +122,17 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 savedShift
             }
 
+            val initialRadiusExempt = AttendanceConfig.isRadiusExempt(effectiveRole, initialShift)
+            val initialSite = resolveAssignedSite(
+                employeeId = savedId,
+                matchedEmployee = matched,
+                idLokasi = effectiveIdLokasi,
+                lokasiKeterangan = effectiveLocation,
+                siteLocations = locations,
+                sheetEmployees = employees,
+                config = config
+            )
+
             _uiState.update {
                 it.copy(
                     isLoggedIn = savedLoggedIn,
@@ -117,9 +140,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     nama = effectiveName,
                     role = effectiveRole,
                     shift = initialShift,
-                    idLokasi = effectiveIdLokasi,
-                    lokasiKeterangan = effectiveLocation,
+                    idLokasi = initialSite.idLokasi,
+                    lokasiKeterangan = initialSite.namaLokasi.ifBlank { effectiveLocation },
                     profilePhotoBase64 = savedPhoto,
+                    isRadiusExempt = initialRadiusExempt,
+                    maxRadiusMeter = initialSite.maxRadiusMeter,
                     runtimeConfig = config,
                     sheetEmployees = employees,
                     siteLocations = locations,
@@ -229,6 +254,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             prefs.employeeLocation = location
             prefs.profilePhotoBase64 = userPhoto
 
+            val resolvedTarget = resolveAssignedSite(
+                employeeId = matched.idPegawai,
+                matchedEmployee = matched,
+                idLokasi = idLokasi,
+                lokasiKeterangan = location,
+                siteLocations = locations,
+                sheetEmployees = employees,
+                config = config
+            )
+
             _uiState.update {
                 it.copy(
                     isLoggedIn = true,
@@ -237,10 +272,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     nama = effectiveName,
                     role = role,
                     shift = shift,
-                    idLokasi = idLokasi,
-                    lokasiKeterangan = location,
+                    idLokasi = resolvedTarget.idLokasi,
+                    lokasiKeterangan = resolvedTarget.namaLokasi.ifBlank { location },
                     profilePhotoBase64 = userPhoto,
                     isRadiusExempt = AttendanceConfig.isRadiusExempt(role, shift),
+                    maxRadiusMeter = resolvedTarget.maxRadiusMeter,
+                    radiusAlertMessage = null,
                     sheetEmployees = employees,
                     siteLocations = locations,
                     matchedEmployee = matched,
@@ -250,6 +287,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             refreshLocation()
+            refreshAttendanceFromServer()
         }
     }
 
@@ -276,10 +314,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun startAttendanceFlow(jenisAbsen: String) {
-        val role = _uiState.value.role
+        val currentState = _uiState.value
+        if (currentState.isCheckingLocation || currentState.isSubmitting) return
+
+        val role = currentState.role
         val todayDateKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-        val todayMasuk = _uiState.value.attendanceHistory.find {
-            it.idPegawai.equals(_uiState.value.employeeId, ignoreCase = true) &&
+        val todayMasuk = currentState.attendanceHistory.find {
+            it.idPegawai.equals(currentState.employeeId, ignoreCase = true) &&
                 it.dateKey == todayDateKey &&
                 it.jenisAbsen.equals("Masuk", ignoreCase = true)
         }
@@ -288,8 +329,8 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val todayPulang = _uiState.value.attendanceHistory.find {
-            it.idPegawai.equals(_uiState.value.employeeId, ignoreCase = true) &&
+        val todayPulang = currentState.attendanceHistory.find {
+            it.idPegawai.equals(currentState.employeeId, ignoreCase = true) &&
                 it.dateKey == todayDateKey &&
                 it.jenisAbsen.equals("Pulang", ignoreCase = true)
         }
@@ -300,30 +341,128 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
         val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && todayMasuk != null && todayMasuk.shift.isNotBlank()) {
             todayMasuk.shift
-        } else if (_uiState.value.shift.isNotBlank()) {
-            _uiState.value.shift
+        } else if (currentState.shift.isNotBlank()) {
+            currentState.shift
         } else {
-            _uiState.value.matchedEmployee?.defaultShift?.ifBlank { "pagi" } ?: "pagi"
+            currentState.matchedEmployee?.defaultShift?.ifBlank { "pagi" } ?: "pagi"
         }
 
         val isExempt = AttendanceConfig.isRadiusExempt(role, effectiveShift)
+        val siteTarget = resolveAssignedSite(currentState)
 
         _uiState.update {
             it.copy(
                 jenisAbsen = jenisAbsen,
                 shift = effectiveShift,
                 isRadiusExempt = isExempt,
-                attendanceStep = AttendanceStep.CHECK_LOCATION
+                maxRadiusMeter = siteTarget.maxRadiusMeter,
+                isCheckingLocation = true,
+                checkingJenisAbsen = jenisAbsen,
+                radiusAlertMessage = null,
+                gpsState = GpsUiState.Loading
             )
         }
-        refreshLocation()
+
+        viewModelScope.launch {
+            val latestState = _uiState.value
+            val target = resolveAssignedSite(latestState)
+            val gpsResult = repository.updateLocation(
+                targetLat = target.latitude,
+                targetLng = target.longitude,
+                maxRadiusMeter = target.maxRadiusMeter,
+                isRadiusExempt = isExempt
+            )
+
+            when (gpsResult) {
+                is GpsUiState.Available -> {
+                    if (gpsResult.isWithinRadius || isExempt) {
+                        _uiState.update {
+                            it.copy(
+                                gpsState = gpsResult,
+                                idLokasi = target.idLokasi,
+                                lokasiKeterangan = target.namaLokasi,
+                                maxRadiusMeter = target.maxRadiusMeter,
+                                isCheckingLocation = false,
+                                checkingJenisAbsen = null,
+                                radiusAlertMessage = null,
+                                attendanceStep = AttendanceStep.TAKE_PHOTO
+                            )
+                        }
+                    } else {
+                        val jarakText = com.example.data.util.Haversine.formatDistance(gpsResult.distanceMeters)
+                        val batasText = "${target.maxRadiusMeter.toInt()} m"
+                        val alertMsg = "Jarak Anda sekarang ($jarakText) tidak sesuai dengan jarak yang ditentukan untuk lokasi ${target.namaLokasi} (maksimal $batasText). Silakan mendekat ke area tugas Anda."
+                        _uiState.update {
+                            it.copy(
+                                gpsState = gpsResult,
+                                idLokasi = target.idLokasi,
+                                lokasiKeterangan = target.namaLokasi,
+                                maxRadiusMeter = target.maxRadiusMeter,
+                                isCheckingLocation = false,
+                                checkingJenisAbsen = null,
+                                attendanceStep = AttendanceStep.HOME,
+                                radiusAlertMessage = alertMsg,
+                                feedback = SubmissionFeedback(
+                                    isSuccess = false,
+                                    title = "Jarak Tidak Sesuai",
+                                    message = alertMsg
+                                )
+                            )
+                        }
+                    }
+                }
+                is GpsUiState.PermissionRequired -> {
+                    val alertMsg = "Izin lokasi GPS diperlukan untuk memeriksa radius absensi di lokasi ${target.namaLokasi}."
+                    _uiState.update {
+                        it.copy(
+                            gpsState = gpsResult,
+                            isCheckingLocation = false,
+                            checkingJenisAbsen = null,
+                            attendanceStep = AttendanceStep.HOME,
+                            radiusAlertMessage = alertMsg,
+                            feedback = SubmissionFeedback(
+                                isSuccess = false,
+                                title = "Izin Lokasi Diperlukan",
+                                message = alertMsg
+                            )
+                        )
+                    }
+                }
+                is GpsUiState.Error -> {
+                    val alertMsg = "Lokasi GPS sekarang tidak dapat diperiksa (${gpsResult.message}). Pastikan GPS aktif lalu coba lagi."
+                    _uiState.update {
+                        it.copy(
+                            gpsState = gpsResult,
+                            isCheckingLocation = false,
+                            checkingJenisAbsen = null,
+                            attendanceStep = AttendanceStep.HOME,
+                            radiusAlertMessage = alertMsg,
+                            feedback = SubmissionFeedback(
+                                isSuccess = false,
+                                title = "Lokasi Tidak Terdeteksi",
+                                message = alertMsg
+                            )
+                        )
+                    }
+                }
+                is GpsUiState.Loading -> {
+                    _uiState.update {
+                        it.copy(
+                            isCheckingLocation = false,
+                            checkingJenisAbsen = null
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun stepBack() {
         _uiState.update {
+            if (it.isSubmitting) return@update it
             when (it.attendanceStep) {
                 AttendanceStep.CHECK_LOCATION -> it.copy(attendanceStep = AttendanceStep.HOME)
-                AttendanceStep.TAKE_PHOTO -> it.copy(attendanceStep = AttendanceStep.CHECK_LOCATION)
+                AttendanceStep.TAKE_PHOTO -> it.copy(attendanceStep = AttendanceStep.HOME)
                 AttendanceStep.CONFIRM_SAVE -> it.copy(attendanceStep = AttendanceStep.TAKE_PHOTO)
                 AttendanceStep.HOME -> it
             }
@@ -368,23 +507,38 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             else -> if (state.isRadiusExempt) "Mode Mobile (SPV)" else "GPS Belum Tersedia"
         }
 
-        val captured = SelfieProcessor.processBitmap(
-            source = bitmap,
-            employeeId = state.employeeId,
-            coordinateLabel = coordText,
-            filePrefix = state.jenisAbsen,
-            isFrontCamera = isFront
-        )
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isSubmitting = true,
+                    attendanceStep = AttendanceStep.CONFIRM_SAVE
+                )
+            }
 
-        _uiState.update {
-            it.copy(
-                capturedSelfie = captured,
-                attendanceStep = AttendanceStep.CONFIRM_SAVE
-            )
+            val captured = withContext(Dispatchers.Default) {
+                SelfieProcessor.processBitmap(
+                    source = bitmap,
+                    employeeId = state.employeeId,
+                    coordinateLabel = coordText,
+                    filePrefix = state.jenisAbsen,
+                    isFrontCamera = isFront
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    capturedSelfie = captured,
+                    attendanceStep = AttendanceStep.CONFIRM_SAVE,
+                    isSubmitting = true
+                )
+            }
+
+            performSubmitAttendance()
         }
     }
 
     fun onRetakeSelfie() {
+        if (_uiState.value.isSubmitting) return
         _uiState.update {
             it.copy(
                 capturedSelfie = null,
@@ -394,16 +548,27 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun submitAttendance() {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            performSubmitAttendance()
+        }
+    }
+
+    private suspend fun performSubmitAttendance() {
         val state = _uiState.value
-        val selfie = state.capturedSelfie ?: return
+        val selfie = state.capturedSelfie ?: run {
+            _uiState.update { it.copy(isSubmitting = false, attendanceStep = AttendanceStep.HOME) }
+            return
+        }
+        val target = resolveAssignedSite(state)
 
         val lat = when (val gps = state.gpsState) {
             is GpsUiState.Available -> gps.latitude
-            else -> state.runtimeConfig.targetLat
+            else -> target.latitude
         }
         val lng = when (val gps = state.gpsState) {
             is GpsUiState.Available -> gps.longitude
-            else -> state.runtimeConfig.targetLng
+            else -> target.longitude
         }
         val dist = when (val gps = state.gpsState) {
             is GpsUiState.Available -> gps.distanceMeters
@@ -411,12 +576,20 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         }
         val coordStr = "$lat,$lng"
 
+        val now = Date()
+        val dateKeyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+        val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val dateKey = dateKeyFormat.format(now)
+        val timeLabel = timeFormat.format(now)
+        val isMasuk = state.jenisAbsen.equals("Masuk", ignoreCase = true)
+        val isPulang = state.jenisAbsen.equals("Pulang", ignoreCase = true)
+
         val payload = AttendancePayload(
             idPegawai = state.employeeId,
             nama = state.nama,
             role = state.role,
             jenisAbsen = state.jenisAbsen,
-            lokasiKeterangan = state.lokasiKeterangan,
+            lokasiKeterangan = target.namaLokasi,
             status = "Hadir",
             koordinat = coordStr,
             jarak = dist,
@@ -424,61 +597,71 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             longitude = lng,
             shift = state.shift,
             imageBase64 = selfie.base64DataUri,
-            fileName = selfie.fileName
+            fileName = selfie.fileName,
+            idLokasi = target.idLokasi,
+            tanggal = dateKey,
+            waktuAbsen = timeLabel,
+            waktuMasuk = if (isMasuk) timeLabel else "",
+            waktuPulang = if (isPulang) timeLabel else ""
         )
 
-        viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true) }
-            val result = repository.submitAttendance(state.runtimeConfig.gasWebAppUrl, payload)
+        _uiState.update { it.copy(isSubmitting = true) }
+        val result = repository.submitAttendance(state.runtimeConfig.gasWebAppUrl, payload)
 
-            val now = Date()
-            val dateKeyFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-            val timeFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        val entry = AttendanceLogEntry(
+            id = "log_${System.currentTimeMillis()}",
+            dateKey = dateKey,
+            timeLabel = timeLabel,
+            idPegawai = state.employeeId,
+            nama = state.nama,
+            role = state.role,
+            jenisAbsen = state.jenisAbsen,
+            shift = state.shift,
+            lokasiKeterangan = target.namaLokasi,
+            status = "Hadir",
+            koordinat = coordStr,
+            jarakMeter = dist,
+            isWithinRadius = state.isRadiusExempt || dist <= target.maxRadiusMeter,
+            fileName = selfie.fileName,
+            serverMessage = result.message,
+            driveUrl = result.driveUrl ?: ""
+        )
 
-            val entry = AttendanceLogEntry(
-                id = "log_${System.currentTimeMillis()}",
-                dateKey = dateKeyFormat.format(now),
-                timeLabel = timeFormat.format(now),
-                idPegawai = state.employeeId,
-                nama = state.nama,
-                role = state.role,
-                jenisAbsen = state.jenisAbsen,
+        val updatedHistory = repository.saveLocalAttendanceLog(entry)
+        if (isMasuk) {
+            prefs.employeeShift = state.shift
+        }
+
+        val firstName = state.nama.trim()
+            .split(Regex("\\s+"))
+            .firstOrNull()
+            ?.lowercase()
+            ?.replaceFirstChar { it.uppercase() }
+            .orEmpty()
+        val kerjaBagusGreeting = if (firstName.isNotEmpty()) "Kerja Bagus, $firstName!" else "Kerja Bagus!"
+
+        _uiState.update {
+            it.copy(
+                isSubmitting = false,
+                attendanceStep = AttendanceStep.HOME,
+                capturedSelfie = null,
+                attendanceHistory = updatedHistory,
                 shift = state.shift,
-                lokasiKeterangan = state.lokasiKeterangan,
-                status = "Hadir",
-                koordinat = coordStr,
-                jarakMeter = dist,
-                isWithinRadius = state.isRadiusExempt || dist <= state.runtimeConfig.maxRadiusMeter,
-                fileName = selfie.fileName,
-                serverMessage = result.message,
-                driveUrl = result.driveUrl ?: ""
-            )
-
-            val updatedHistory = repository.saveLocalAttendanceLog(entry)
-            if (state.jenisAbsen.equals("Masuk", ignoreCase = true)) {
-                prefs.employeeShift = state.shift
-            }
-
-            _uiState.update {
-                it.copy(
-                    isSubmitting = false,
-                    attendanceStep = AttendanceStep.HOME,
-                    capturedSelfie = null,
-                    attendanceHistory = updatedHistory,
-                    shift = state.shift,
-                    feedback = SubmissionFeedback(
-                        isSuccess = result.isOk,
-                        title = if (result.isOk) {
-                            if (state.jenisAbsen.equals("Pulang", ignoreCase = true)) "Kerja Bagus!" else "Absensi Berhasil!"
-                        } else "Pemberitahuan",
-                        message = if (result.isOk && state.jenisAbsen.equals("Pulang", ignoreCase = true)) {
-                            "Kerja bagus! Absen pulang berhasil dicatat. Tugas Anda hari ini telah selesai, selamat beristirahat!"
-                        } else {
-                            result.message
-                        }
-                    )
+                radiusAlertMessage = null,
+                feedback = SubmissionFeedback(
+                    isSuccess = result.isOk,
+                    title = if (result.isOk) {
+                        if (isPulang) kerjaBagusGreeting else "Absen Masuk Terkirim!"
+                    } else "Pemberitahuan",
+                    message = when {
+                        result.isOk && isPulang ->
+                            "$kerjaBagusGreeting Foto & waktu pulang ($timeLabel WIB) di ${target.namaLokasi} telah dikirim otomatis ke database. Selamat beristirahat!"
+                        result.isOk ->
+                            "Foto & waktu masuk ($timeLabel WIB) di ${target.namaLokasi} telah dikirim otomatis ke database untuk ${state.nama}."
+                        else -> result.message
+                    }
                 )
-            }
+            )
         }
     }
 
@@ -749,6 +932,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     prefs.employeeLocationId = dbIdLokasi
                     prefs.employeeLocation = dbLocation
 
+                    val syncedTarget = resolveAssignedSite(
+                        employeeId = currentId,
+                        matchedEmployee = matched,
+                        idLokasi = dbIdLokasi,
+                        lokasiKeterangan = dbLocation,
+                        siteLocations = locations,
+                        sheetEmployees = employees,
+                        config = state.runtimeConfig
+                    )
+
                     _uiState.update {
                         it.copy(
                             isSyncing = false,
@@ -758,9 +951,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             matchedEmployee = matched,
                             nama = dbName,
                             role = dbRole,
-                            idLokasi = dbIdLokasi,
-                            lokasiKeterangan = dbLocation,
-                            isRadiusExempt = AttendanceConfig.isRadiusExempt(dbRole, it.shift)
+                            idLokasi = syncedTarget.idLokasi,
+                            lokasiKeterangan = syncedTarget.namaLokasi.ifBlank { dbLocation },
+                            isRadiusExempt = AttendanceConfig.isRadiusExempt(dbRole, it.shift),
+                            maxRadiusMeter = syncedTarget.maxRadiusMeter
                         )
                     }
                 } else {
@@ -888,43 +1082,99 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         } ?: cleanId
     }
 
-    fun refreshLocation() {
-        val state = _uiState.value
-        val config = state.runtimeConfig
-        val matchedSite = state.siteLocations.find {
-            (state.idLokasi.isNotBlank() && it.idLokasi.equals(state.idLokasi, ignoreCase = true)) ||
-                (state.lokasiKeterangan.isNotBlank() && it.namaLokasi.equals(state.lokasiKeterangan, ignoreCase = true))
+    private fun resolveAssignedSite(state: AttendanceScreenUiState): AssignedSiteTarget {
+        return resolveAssignedSite(
+            employeeId = state.employeeId,
+            matchedEmployee = state.matchedEmployee,
+            idLokasi = state.idLokasi,
+            lokasiKeterangan = state.lokasiKeterangan,
+            siteLocations = state.siteLocations,
+            sheetEmployees = state.sheetEmployees,
+            config = state.runtimeConfig
+        )
+    }
+
+    private fun resolveAssignedSite(
+        employeeId: String,
+        matchedEmployee: SheetEmployee?,
+        idLokasi: String,
+        lokasiKeterangan: String,
+        siteLocations: List<SiteLocation>,
+        sheetEmployees: List<SheetEmployee>,
+        config: RuntimeServerConfig
+    ): AssignedSiteTarget {
+        val emp = sheetEmployees.find { it.idPegawai.equals(employeeId, ignoreCase = true) } ?: matchedEmployee
+        val targetIdLokasi = emp?.idLokasi?.trim()?.ifBlank { null } ?: idLokasi.trim()
+        val normTargetId = targetIdLokasi.uppercase().replace(Regex("[^A-Z0-9]"), "")
+
+        val matchedSite = siteLocations.find {
+            targetIdLokasi.isNotBlank() && (
+                it.idLokasi.trim().equals(targetIdLokasi, ignoreCase = true) ||
+                    it.idLokasi.trim().uppercase().replace(Regex("[^A-Z0-9]"), "") == normTargetId
+                )
+        } ?: siteLocations.find { site ->
+            val siteNames = listOfNotNull(
+                emp?.siteName?.trim()?.takeIf { it.isNotEmpty() },
+                emp?.defaultLocation?.trim()?.takeIf { it.isNotEmpty() },
+                lokasiKeterangan.trim().takeIf { it.isNotEmpty() }
+            )
+            siteNames.any { it.equals(site.namaLokasi.trim(), ignoreCase = true) }
         }
+
         val effectiveLat = if (config.hasCustomLocationOverride) {
             config.targetLat
         } else {
-            matchedSite?.latitude ?: state.matchedEmployee?.siteLatitude ?: config.targetLat
+            matchedSite?.latitude ?: emp?.siteLatitude ?: config.targetLat
         }
         val effectiveLng = if (config.hasCustomLocationOverride) {
             config.targetLng
         } else {
-            matchedSite?.longitude ?: state.matchedEmployee?.siteLongitude ?: config.targetLng
+            matchedSite?.longitude ?: emp?.siteLongitude ?: config.targetLng
         }
         val effectiveRadius = if (config.hasCustomLocationOverride) {
             config.maxRadiusMeter
         } else {
-            matchedSite?.radiusMeter ?: state.matchedEmployee?.siteRadiusMeter ?: config.maxRadiusMeter
+            matchedSite?.radiusMeter ?: emp?.siteRadiusMeter ?: config.maxRadiusMeter
         }
+        val resolvedName = matchedSite?.namaLokasi?.trim()?.ifBlank { null }
+            ?: emp?.siteName?.trim()?.ifBlank { null }
+            ?: emp?.defaultLocation?.trim()?.ifBlank { null }
+            ?: lokasiKeterangan.trim().ifBlank { null }
+            ?: "Management Office"
+        val resolvedId = matchedSite?.idLokasi?.trim()?.ifBlank { null } ?: targetIdLokasi
+
+        return AssignedSiteTarget(
+            idLokasi = resolvedId,
+            namaLokasi = resolvedName,
+            latitude = effectiveLat,
+            longitude = effectiveLng,
+            maxRadiusMeter = effectiveRadius
+        )
+    }
+
+    fun refreshLocation() {
+        val state = _uiState.value
+        val target = resolveAssignedSite(state)
 
         viewModelScope.launch {
-            _uiState.update { it.copy(gpsState = GpsUiState.Loading) }
+            _uiState.update {
+                it.copy(
+                    gpsState = GpsUiState.Loading,
+                    maxRadiusMeter = target.maxRadiusMeter
+                )
+            }
             val result = repository.updateLocation(
-                targetLat = effectiveLat,
-                targetLng = effectiveLng,
-                maxRadiusMeter = effectiveRadius,
+                targetLat = target.latitude,
+                targetLng = target.longitude,
+                maxRadiusMeter = target.maxRadiusMeter,
                 isRadiusExempt = state.isRadiusExempt
             )
 
-            // Automatically detect location name based on officer location/GPS
-            var autoLocationName = state.lokasiKeterangan
-            var autoLocationId = state.idLokasi
+            // Preserve the user's assigned location; only infer nearest site if the user has no assigned site at all
+            var finalLocationName = target.namaLokasi
+            var finalLocationId = target.idLokasi
 
-            if (result is GpsUiState.Available) {
+            if (finalLocationId.isBlank() && state.matchedEmployee?.siteName.isNullOrBlank() && result is GpsUiState.Available) {
                 val candidateSites = state.siteLocations.filter { it.latitude != null && it.longitude != null }
                 val nearestSite = candidateSites.minByOrNull { site ->
                     com.example.data.util.Haversine.distanceMeters(
@@ -935,27 +1185,22 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     )
                 }
                 if (nearestSite != null && nearestSite.namaLokasi.isNotBlank()) {
-                    autoLocationName = nearestSite.namaLokasi
-                    autoLocationId = nearestSite.idLokasi
+                    finalLocationName = nearestSite.namaLokasi
+                    finalLocationId = nearestSite.idLokasi
                 }
             }
 
-            if (autoLocationName.isBlank()) {
-                autoLocationName = state.matchedEmployee?.siteName?.ifBlank { null }
-                    ?: state.matchedEmployee?.defaultLocation?.ifBlank { null }
-                    ?: "Management Office"
-            }
-
-            prefs.employeeLocation = autoLocationName
-            if (autoLocationId.isNotBlank()) {
-                prefs.employeeLocationId = autoLocationId
+            prefs.employeeLocation = finalLocationName
+            if (finalLocationId.isNotBlank()) {
+                prefs.employeeLocationId = finalLocationId
             }
 
             _uiState.update {
                 it.copy(
                     gpsState = result,
-                    lokasiKeterangan = autoLocationName,
-                    idLokasi = autoLocationId
+                    lokasiKeterangan = finalLocationName,
+                    idLokasi = finalLocationId,
+                    maxRadiusMeter = target.maxRadiusMeter
                 )
             }
         }
@@ -963,6 +1208,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     fun dismissFeedback() {
         _uiState.update { it.copy(feedback = null) }
+    }
+
+    fun dismissRadiusAlert() {
+        _uiState.update { it.copy(radiusAlertMessage = null) }
     }
 
     fun updatePermissionState(hasLocation: Boolean, hasCamera: Boolean) {

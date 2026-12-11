@@ -40,7 +40,8 @@ class LocationTracker(private val context: Context) {
                     accuracyMeters = 10f,
                     distanceMeters = dist,
                     isWithinRadius = true,
-                    updatedAtLabel = timeLabel
+                    updatedAtLabel = timeLabel,
+                    maxRadiusMeter = maxRadiusMeter
                 )
             }
         } catch (e: SecurityException) {
@@ -89,7 +90,8 @@ class LocationTracker(private val context: Context) {
             accuracyMeters = location.accuracy,
             distanceMeters = dist,
             isWithinRadius = withinRadius,
-            updatedAtLabel = timeLabel
+            updatedAtLabel = timeLabel,
+            maxRadiusMeter = maxRadiusMeter
         )
     }
 }

@@ -10,16 +10,29 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,89 +119,100 @@ fun MainAppContent(viewModel: AttendanceViewModel) {
             bottomBar = {
                 // Only show bottom navigation when on the main screens (not inside camera/confirm steps)
                 if (uiState.attendanceStep == AttendanceStep.HOME) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight(),
-                        contentAlignment = Alignment.BottomCenter
+                    val haptic = LocalHapticFeedback.current
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color.White,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp
                     ) {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(top = 16.dp)
-                                .shadow(elevation = 16.dp, shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)),
-                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                            color = Color.Transparent
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .height(2.5.dp)
                                     .background(
-                                        Brush.linearGradient(
+                                        Brush.horizontalGradient(
                                             colors = listOf(
-                                                Color(0xFF001529), // Deep Midnight Navy
-                                                Color(0xFF00274D), // Dark Sapphire Blue
-                                                Color(0xFF014F86), // Rich Royal Dark Blue
-                                                Color(0xFF001B36)  // Midnight Blue
-                                            ),
-                                            start = Offset(0f, 0f),
-                                            end = Offset(Float.POSITIVE_INFINITY, Float.POSITIVE_INFINITY)
+                                                Color(0xFF015AAA),
+                                                Color(0xFF38BDF8),
+                                                Color(0xFFDBEAFE),
+                                                Color.White
+                                            )
                                         )
                                     )
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .widthIn(max = 600.dp)
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                    .height(64.dp)
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("bottom_nav_bar"),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .windowInsetsPadding(WindowInsets.navigationBars)
-                                        .height(68.dp)
-                                        .padding(horizontal = 6.dp)
-                                        .testTag("bottom_nav_bar"),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    StandardNavItem(
-                                        modifier = Modifier.weight(1f),
-                                        label = "Lembur",
-                                        icon = Icons.Default.Timer,
-                                        selected = uiState.currentTab == AppTab.OVERTIME,
-                                        onClick = { viewModel.selectTab(AppTab.OVERTIME) }
-                                    )
-                                    StandardNavItem(
-                                        modifier = Modifier.weight(1f),
-                                        label = "Izin",
-                                        icon = Icons.Default.EventNote,
-                                        selected = uiState.currentTab == AppTab.LEAVE,
-                                        onClick = { viewModel.selectTab(AppTab.LEAVE) }
-                                    )
-
-                                    // Reserved space for the prominent centered Absen button
-                                    Spacer(modifier = Modifier.weight(1.3f))
-
-                                    StandardNavItem(
-                                        modifier = Modifier.weight(1f),
-                                        label = "Patroli",
-                                        icon = Icons.Default.Security,
-                                        selected = uiState.currentTab == AppTab.PATROL,
-                                        onClick = { viewModel.selectTab(AppTab.PATROL) }
-                                    )
-                                    StandardNavItem(
-                                        modifier = Modifier.weight(1f),
-                                        label = "Gaji",
-                                        icon = Icons.Default.ReceiptLong,
-                                        selected = uiState.currentTab == AppTab.PAYSLIP,
-                                        onClick = { viewModel.selectTab(AppTab.PAYSLIP) }
-                                    )
-                                }
+                                FlatNavItem(
+                                    modifier = Modifier.weight(1f),
+                                    label = "Lembur",
+                                    selectedIcon = Icons.Filled.Timer,
+                                    unselectedIcon = Icons.Outlined.Timer,
+                                    selected = uiState.currentTab == AppTab.OVERTIME,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectTab(AppTab.OVERTIME)
+                                    }
+                                )
+                                FlatNavItem(
+                                    modifier = Modifier.weight(1f),
+                                    label = "Izin",
+                                    selectedIcon = Icons.Filled.EventNote,
+                                    unselectedIcon = Icons.Outlined.EventNote,
+                                    selected = uiState.currentTab == AppTab.LEAVE,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectTab(AppTab.LEAVE)
+                                    }
+                                )
+                                FlatNavItem(
+                                    modifier = Modifier.weight(1f),
+                                    label = "Absen",
+                                    selectedIcon = Icons.Filled.Fingerprint,
+                                    unselectedIcon = Icons.Outlined.Fingerprint,
+                                    selected = uiState.currentTab == AppTab.ATTENDANCE,
+                                    isCenterPrimary = true,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectTab(AppTab.ATTENDANCE)
+                                    }
+                                )
+                                FlatNavItem(
+                                    modifier = Modifier.weight(1f),
+                                    label = "Patroli",
+                                    selectedIcon = Icons.Filled.Security,
+                                    unselectedIcon = Icons.Outlined.Security,
+                                    selected = uiState.currentTab == AppTab.PATROL,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectTab(AppTab.PATROL)
+                                    }
+                                )
+                                FlatNavItem(
+                                    modifier = Modifier.weight(1f),
+                                    label = "Gaji",
+                                    selectedIcon = Icons.Filled.ReceiptLong,
+                                    unselectedIcon = Icons.Outlined.ReceiptLong,
+                                    selected = uiState.currentTab == AppTab.PAYSLIP,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.selectTab(AppTab.PAYSLIP)
+                                    }
+                                )
                             }
                         }
-
-                        // Stand-out elevated circular Absen button in the center
-                        CenterAbsenNavItem(
-                            modifier = Modifier
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                                .padding(bottom = 6.dp),
-                            selected = uiState.currentTab == AppTab.ATTENDANCE,
-                            onClick = { viewModel.selectTab(AppTab.ATTENDANCE) }
-                        )
                     }
                 }
             },
@@ -199,58 +223,65 @@ fun MainAppContent(viewModel: AttendanceViewModel) {
                     .fillMaxSize()
                     .padding(paddingValues)
             ) {
-                when (uiState.currentTab) {
-                    AppTab.ATTENDANCE -> {
-                        AttendanceScreen(
-                            uiState = uiState,
-                            onStartAttendanceFlow = viewModel::startAttendanceFlow,
-                            onStepBack = viewModel::stepBack,
-                            onShiftSelect = viewModel::onShiftSelect,
-                            onGuardPostChange = viewModel::onGuardPostChange,
-                            onProceedToTakePhoto = viewModel::proceedToTakePhoto,
-                            onSelfieCaptured = viewModel::onSelfieCaptured,
-                            onRetakeSelfie = viewModel::onRetakeSelfie,
-                            onSubmitAttendance = viewModel::submitAttendance,
-                            onRefreshLocation = viewModel::refreshLocation,
-                            onRefreshAttendance = viewModel::refreshAttendanceFromServer,
-                            onOpenHistory = { viewModel.showHistoryDialog(true) },
-                            onOpenSettings = { showSettingsDialog = true },
-                            onLogout = viewModel::logout
-                        )
-                    }
-                    AppTab.OVERTIME -> {
-                        OvertimeScreen(
-                            uiState = uiState,
-                            onSubmitOvertime = viewModel::submitOvertime,
-                            onDeleteOvertime = viewModel::deleteOvertime,
-                            onOpenSettings = { showSettingsDialog = true },
-                            onLogout = viewModel::logout
-                        )
-                    }
-                    AppTab.LEAVE -> {
-                        LeaveScreen(
-                            uiState = uiState,
-                            onSubmitLeaveRequest = viewModel::submitLeaveRequest,
-                            onDeleteLeaveRequest = viewModel::deleteLeaveRequest,
-                            onOpenSettings = { showSettingsDialog = true },
-                            onLogout = viewModel::logout
-                        )
-                    }
-                    AppTab.PATROL -> {
-                        VehiclePatrolScreen(
-                            uiState = uiState,
-                            onSubmitPatrol = viewModel::submitVehiclePatrol,
-                            onDeletePatrol = viewModel::deleteVehiclePatrol,
-                            onOpenSettings = { showSettingsDialog = true },
-                            onLogout = viewModel::logout
-                        )
-                    }
-                    AppTab.PAYSLIP -> {
-                        SlipGajiScreen(
-                            uiState = uiState,
-                            onOpenSettings = { showSettingsDialog = true },
-                            onLogout = viewModel::logout
-                        )
+                Crossfade(
+                    targetState = uiState.currentTab,
+                    animationSpec = tween(180),
+                    label = "tab_crossfade"
+                ) { tab ->
+                    when (tab) {
+                        AppTab.ATTENDANCE -> {
+                            AttendanceScreen(
+                                uiState = uiState,
+                                onStartAttendanceFlow = viewModel::startAttendanceFlow,
+                                onStepBack = viewModel::stepBack,
+                                onShiftSelect = viewModel::onShiftSelect,
+                                onGuardPostChange = viewModel::onGuardPostChange,
+                                onProceedToTakePhoto = viewModel::proceedToTakePhoto,
+                                onSelfieCaptured = viewModel::onSelfieCaptured,
+                                onRetakeSelfie = viewModel::onRetakeSelfie,
+                                onSubmitAttendance = viewModel::submitAttendance,
+                                onRefreshLocation = viewModel::refreshLocation,
+                                onRefreshAttendance = viewModel::refreshAttendanceFromServer,
+                                onOpenHistory = { viewModel.showHistoryDialog(true) },
+                                onOpenSettings = { showSettingsDialog = true },
+                                onLogout = viewModel::logout,
+                                onDismissRadiusAlert = viewModel::dismissRadiusAlert
+                            )
+                        }
+                        AppTab.OVERTIME -> {
+                            OvertimeScreen(
+                                uiState = uiState,
+                                onSubmitOvertime = viewModel::submitOvertime,
+                                onDeleteOvertime = viewModel::deleteOvertime,
+                                onOpenSettings = { showSettingsDialog = true },
+                                onLogout = viewModel::logout
+                            )
+                        }
+                        AppTab.LEAVE -> {
+                            LeaveScreen(
+                                uiState = uiState,
+                                onSubmitLeaveRequest = viewModel::submitLeaveRequest,
+                                onDeleteLeaveRequest = viewModel::deleteLeaveRequest,
+                                onOpenSettings = { showSettingsDialog = true },
+                                onLogout = viewModel::logout
+                            )
+                        }
+                        AppTab.PATROL -> {
+                            VehiclePatrolScreen(
+                                uiState = uiState,
+                                onSubmitPatrol = viewModel::submitVehiclePatrol,
+                                onDeletePatrol = viewModel::deleteVehiclePatrol,
+                                onOpenSettings = { showSettingsDialog = true },
+                                onLogout = viewModel::logout
+                            )
+                        }
+                        AppTab.PAYSLIP -> {
+                            SlipGajiScreen(
+                                uiState = uiState,
+                                onOpenSettings = { showSettingsDialog = true },
+                                onLogout = viewModel::logout
+                            )
+                        }
                     }
                 }
             }
@@ -337,36 +368,84 @@ fun MainAppContent(viewModel: AttendanceViewModel) {
 }
 
 @Composable
-private fun StandardNavItem(
+private fun FlatNavItem(
     modifier: Modifier = Modifier,
     label: String,
-    icon: ImageVector,
+    selectedIcon: ImageVector,
+    unselectedIcon: ImageVector,
     selected: Boolean,
+    isCenterPrimary: Boolean = false,
     onClick: () -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = when {
+            isPressed -> 0.90f
+            selected -> 1.03f
+            else -> 1.0f
+        },
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "flat_nav_scale_$label"
+    )
+    val pillWidth by animateDpAsState(
+        targetValue = if (selected) 48.dp else 0.dp,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioLowBouncy,
+            stiffness = Spring.StiffnessMedium
+        ),
+        label = "flat_nav_pill_$label"
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (selected) Color(0xFF015AAA) else Color(0xFF64748B),
+        animationSpec = tween(180),
+        label = "flat_nav_tint_$label"
+    )
+    val labelColor by animateColorAsState(
+        targetValue = if (selected) Color(0xFF015AAA) else Color(0xFF64748B),
+        animationSpec = tween(180),
+        label = "flat_nav_label_$label"
+    )
+
     Column(
         modifier = modifier
             .fillMaxHeight()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
             .clip(RoundedCornerShape(12.dp))
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = Color(0xFF015AAA).copy(alpha = 0.25f))
+            ) { onClick() }
             .padding(vertical = 4.dp)
             .testTag("nav_item_${label.lowercase()}"),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
         Box(
-            modifier = Modifier
-                .height(30.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(if (selected) Color(0x330284C7) else Color.Transparent)
-                .padding(horizontal = 14.dp, vertical = 3.dp),
+            modifier = Modifier.height(30.dp),
             contentAlignment = Alignment.Center
         ) {
+            Box(
+                modifier = Modifier
+                    .width(pillWidth)
+                    .height(28.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (selected) Color(0xFFE6F2FC) else Color.Transparent
+                    )
+            )
             Icon(
-                imageVector = icon,
+                imageVector = if (selected) selectedIcon else unselectedIcon,
                 contentDescription = label,
-                tint = if (selected) Color.White else Color(0xFF94A3B8),
-                modifier = Modifier.size(22.dp)
+                tint = iconTint,
+                modifier = Modifier.size(if (isCenterPrimary) 24.dp else 22.dp)
             )
         }
         Spacer(modifier = Modifier.height(2.dp))
@@ -374,74 +453,8 @@ private fun StandardNavItem(
             text = label,
             fontSize = 11.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) Color.White else Color(0xFF94A3B8)
+            color = labelColor
         )
     }
 }
 
-@Composable
-private fun CenterAbsenNavItem(
-    modifier: Modifier = Modifier,
-    selected: Boolean,
-    onClick: () -> Unit
-) {
-    Column(
-        modifier = modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) { onClick() }
-            .testTag("nav_item_absen"),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(58.dp)
-                .shadow(
-                    elevation = if (selected) 14.dp else 8.dp,
-                    shape = CircleShape,
-                    spotColor = if (selected) Color(0xFF38BDF8) else Color(0xFF001B36)
-                )
-                .background(
-                    brush = if (selected) {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF38BDF8), // Electric Sky Blue
-                                Color(0xFF0284C7), // Vivid Deep Ocean
-                                Color(0xFF015AAA)  // Corporate Primary Blue
-                            )
-                        )
-                    } else {
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0xFF0284C7),
-                                Color(0xFF015AAA),
-                                Color(0xFF003B73)
-                            )
-                        )
-                    },
-                    shape = CircleShape
-                )
-                .border(
-                    width = 3.5.dp,
-                    color = if (selected) Color.White else Color(0xFFE0F2FE).copy(alpha = 0.9f),
-                    shape = CircleShape
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Fingerprint,
-                contentDescription = "Absen",
-                tint = Color.White,
-                modifier = Modifier.size(32.dp)
-            )
-        }
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = "Absen",
-            fontSize = 11.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = if (selected) Color.White else Color(0xFFBAE6FD)
-        )
-    }
-}

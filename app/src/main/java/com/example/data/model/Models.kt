@@ -58,7 +58,8 @@ sealed class GpsUiState {
         val accuracyMeters: Float,
         val distanceMeters: Double,
         val isWithinRadius: Boolean,
-        val updatedAtLabel: String
+        val updatedAtLabel: String,
+        val maxRadiusMeter: Double = com.example.data.config.AttendanceConfig.MAX_RADIUS_METER
     ) : GpsUiState()
     data class Error(val message: String) : GpsUiState()
 }
@@ -85,7 +86,12 @@ data class AttendancePayload(
     val longitude: Double,
     val shift: String,
     val imageBase64: String,
-    val fileName: String
+    val fileName: String,
+    val idLokasi: String = "",
+    val tanggal: String = "",
+    val waktuAbsen: String = "",
+    val waktuMasuk: String = "",
+    val waktuPulang: String = ""
 )
 
 data class AttendanceLogEntry(
