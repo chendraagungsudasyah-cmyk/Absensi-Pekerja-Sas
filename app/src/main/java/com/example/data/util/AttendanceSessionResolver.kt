@@ -234,6 +234,43 @@ object AttendanceSessionResolver {
         )
     }
 
+    fun resolveClockOutShift(
+        openMasuk: AttendanceLogEntry?,
+        savedMasukShift: String? = null,
+        savedMasukDateKey: String? = null,
+        currentUiShift: String = "",
+        defaultShift: String? = null,
+        todayDateKey: String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    ): String {
+        val openShift = openMasuk?.shift?.trim().orEmpty()
+        if (openShift.isNotEmpty()) {
+            return openShift
+        }
+
+        val persistedShift = savedMasukShift?.trim().orEmpty()
+        if (persistedShift.isNotEmpty()) {
+            val persistedDate = savedMasukDateKey?.trim().orEmpty()
+            val openDate = openMasuk?.dateKey?.trim().orEmpty()
+            val matchesOpenDate = openDate.isNotEmpty() && (persistedDate.isEmpty() || persistedDate == openDate)
+            val matchesToday = openDate.isEmpty() && (persistedDate.isEmpty() || persistedDate == todayDateKey)
+            if (matchesOpenDate || matchesToday) {
+                return persistedShift
+            }
+        }
+
+        val uiShift = currentUiShift.trim()
+        if (uiShift.isNotEmpty()) {
+            return uiShift
+        }
+
+        val fallback = defaultShift?.trim().orEmpty()
+        if (fallback.isNotEmpty()) {
+            return fallback
+        }
+
+        return "pagi"
+    }
+
     fun formatShortDate(dateKey: String): String {
         val parts = dateKey.trim().split("-")
         if (parts.size != 3) return dateKey

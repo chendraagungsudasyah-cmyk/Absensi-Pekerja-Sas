@@ -30,6 +30,7 @@ data class AttendanceScreenUiState(
     val profilePhotoBase64: String? = null,
     val sheetEmployees: List<SheetEmployee> = emptyList(),
     val siteLocations: List<SiteLocation> = emptyList(),
+    val shiftSchedules: List<ShiftSchedule> = emptyList(),
     val matchedEmployee: SheetEmployee? = null,
     val loginInputId: String = "",
     val loginInputPassword: String = "",
@@ -95,6 +96,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
             val employees = repository.loadInitialEmployees()
             val locations = repository.loadInitialLocations()
+            val shiftSchedules = repository.loadInitialShiftSchedules()
             val history = repository.loadInitialAttendanceHistory()
             val overtime = prefs.loadOvertimeEntries()
             val leave = prefs.loadLeaveRequests()
@@ -114,13 +116,23 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             val userHistory = history.filter { it.idPegawai.equals(savedId, ignoreCase = true) }
             val currentShiftStatus = AttendanceSessionResolver.resolveCurrentStatus(userHistory)
             val activeOrTodayMasuk = currentShiftStatus.activeMasuk ?: currentShiftStatus.displayMasuk
-            val initialShift = if (activeOrTodayMasuk != null && activeOrTodayMasuk.shift.isNotBlank()) {
-                activeOrTodayMasuk.shift
+            val savedMasukPair = prefs.loadLastMasukShift(savedId, activeOrTodayMasuk?.dateKey)
+            val initialShift = if (activeOrTodayMasuk != null) {
+                AttendanceSessionResolver.resolveClockOutShift(
+                    openMasuk = activeOrTodayMasuk,
+                    savedMasukShift = savedMasukPair?.first,
+                    savedMasukDateKey = savedMasukPair?.second,
+                    currentUiShift = savedShift,
+                    defaultShift = matched?.defaultShift
+                )
             } else {
                 savedShift
             }
-
-            val initialRadiusExempt = AttendanceConfig.isRadiusExempt(effectiveRole, initialShift)
+            if (currentShiftStatus.activeMasuk != null && currentShiftStatus.activeMasuk.shift.isNotBlank()) {
+                prefs.saveLastMasukShift(savedId, currentShiftStatus.activeMasuk.dateKey, currentShiftStatus.activeMasuk.shift)
+            }
+            val selectedSchedule = shiftSchedules.find { it.idShift.equals(initialShift, ignoreCase = true) }
+            val initialRadiusExempt = AttendanceConfig.isShiftRadiusExempt(effectiveRole, initialShift, selectedSchedule)
             val initialSite = resolveAssignedSite(
                 employeeId = savedId,
                 matchedEmployee = matched,
@@ -146,6 +158,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     runtimeConfig = config,
                     sheetEmployees = employees,
                     siteLocations = locations,
+                    shiftSchedules = shiftSchedules,
                     matchedEmployee = matched,
                     loginInputId = savedId,
                     attendanceHistory = history,
@@ -158,9 +171,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             if (savedLoggedIn) {
                 refreshLocation()
                 syncEmployeesOnline()
+                syncShiftSchedulesOnline()
                 refreshAttendanceFromServer()
             } else if (config.googleSheetCsvUrl.isNotBlank()) {
                 syncEmployeesOnline()
+                syncShiftSchedulesOnline()
             }
         }
     }
@@ -232,9 +247,30 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             }
 
             val locations = repository.loadInitialLocations()
+            val shiftSchedules = repository.syncShiftSchedulesOnline(config.googleSheetCsvUrl, config.gasWebAppUrl)
+                .getOrElse { repository.loadInitialShiftSchedules() }
             val effectiveName = matched.nama.ifEmpty { matched.idPegawai }
             val role = matched.role.ifEmpty { "Petugas" }
-            val shift = matched.defaultShift.ifEmpty { "pagi" }
+            val defaultUserShift = matched.defaultShift.ifEmpty {
+                shiftSchedules.firstOrNull { it.matchesLocation(matched.idLokasi) }?.idShift ?: "pagi"
+            }
+            val currentHistory = _uiState.value.attendanceHistory.ifEmpty { repository.loadInitialAttendanceHistory() }
+            val userLogs = currentHistory.filter { it.idPegawai.equals(matched.idPegawai, ignoreCase = true) }
+            val shiftStatus = AttendanceSessionResolver.resolveCurrentStatus(userLogs)
+            val activeMasuk = shiftStatus.activeMasuk
+            val savedMasukPair = prefs.loadLastMasukShift(matched.idPegawai, activeMasuk?.dateKey)
+            val shift = if (activeMasuk != null) {
+                AttendanceSessionResolver.resolveClockOutShift(
+                    openMasuk = activeMasuk,
+                    savedMasukShift = savedMasukPair?.first,
+                    savedMasukDateKey = savedMasukPair?.second,
+                    currentUiShift = defaultUserShift,
+                    defaultShift = defaultUserShift
+                )
+            } else {
+                defaultUserShift
+            }
+            val selectedSchedule = shiftSchedules.find { it.idShift.equals(shift, ignoreCase = true) }
             val idLokasi = matched.idLokasi
             val location = resolveLocationNameFromId(
                 idLokasi = idLokasi,
@@ -273,11 +309,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     idLokasi = resolvedTarget.idLokasi,
                     lokasiKeterangan = resolvedTarget.namaLokasi.ifBlank { location },
                     profilePhotoBase64 = userPhoto,
-                    isRadiusExempt = AttendanceConfig.isRadiusExempt(role, shift),
+                    isRadiusExempt = AttendanceConfig.isShiftRadiusExempt(role, shift, selectedSchedule),
                     maxRadiusMeter = resolvedTarget.maxRadiusMeter,
                     radiusAlertMessage = null,
                     sheetEmployees = employees,
                     siteLocations = locations,
+                    shiftSchedules = shiftSchedules,
                     matchedEmployee = matched,
                     loginError = null,
                     loginInputPassword = ""
@@ -329,16 +366,78 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             return
         }
 
-        val activeMasuk = shiftStatus.activeMasuk
-        val effectiveShift = if (jenisAbsen.equals("Pulang", ignoreCase = true) && activeMasuk != null && activeMasuk.shift.isNotBlank()) {
-            activeMasuk.shift
-        } else if (currentState.shift.isNotBlank()) {
-            currentState.shift
-        } else {
-            currentState.matchedEmployee?.defaultShift?.ifBlank { "pagi" } ?: "pagi"
+        if (jenisAbsen.equals("Masuk", ignoreCase = true)) {
+            val schedules = currentState.shiftSchedules
+            val locationSchedules = schedules.filter { it.matchesLocation(currentState.idLokasi) }
+                .ifEmpty { schedules }
+            val candidateShift = listOf(
+                currentState.shift,
+                currentState.matchedEmployee?.defaultShift.orEmpty()
+            ).firstOrNull { cand ->
+                cand.isNotBlank() && locationSchedules.any { it.idShift.equals(cand, ignoreCase = true) }
+            } ?: locationSchedules.firstOrNull()?.idShift
+                ?: currentState.shift.ifBlank { "pagi" }
+            val matchedSchedule = schedules.find { it.idShift.equals(candidateShift, ignoreCase = true) }
+            val isExempt = AttendanceConfig.isShiftRadiusExempt(role, candidateShift, matchedSchedule)
+            val siteTarget = resolveAssignedSite(currentState)
+
+            _uiState.update {
+                it.copy(
+                    jenisAbsen = "Masuk",
+                    shift = candidateShift,
+                    isRadiusExempt = isExempt,
+                    maxRadiusMeter = siteTarget.maxRadiusMeter,
+                    radiusAlertMessage = null,
+                    attendanceStep = AttendanceStep.SELECT_SHIFT
+                )
+            }
+            syncShiftSchedulesOnline()
+            return
         }
 
-        val isExempt = AttendanceConfig.isRadiusExempt(role, effectiveShift)
+        val activeMasuk = shiftStatus.activeMasuk
+        val todayKey = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+        val savedMasukPair = prefs.loadLastMasukShift(currentState.employeeId, activeMasuk?.dateKey)
+        val effectiveShift = AttendanceSessionResolver.resolveClockOutShift(
+            openMasuk = activeMasuk,
+            savedMasukShift = savedMasukPair?.first,
+            savedMasukDateKey = savedMasukPair?.second,
+            currentUiShift = currentState.shift,
+            defaultShift = currentState.matchedEmployee?.defaultShift,
+            todayDateKey = todayKey
+        )
+
+        checkRadiusAndOpenCamera(
+            jenisAbsen = jenisAbsen,
+            effectiveShift = effectiveShift,
+            returnStepOnFailure = AttendanceStep.HOME
+        )
+    }
+
+    fun confirmShiftAndProceedToPhoto() {
+        val currentState = _uiState.value
+        if (currentState.isCheckingLocation || currentState.isSubmitting) return
+        val effectiveShift = currentState.shift.ifBlank {
+            currentState.shiftSchedules.firstOrNull { it.matchesLocation(currentState.idLokasi) }?.idShift
+                ?: currentState.shiftSchedules.firstOrNull()?.idShift
+                ?: "pagi"
+        }
+        checkRadiusAndOpenCamera(
+            jenisAbsen = "Masuk",
+            effectiveShift = effectiveShift,
+            returnStepOnFailure = AttendanceStep.SELECT_SHIFT
+        )
+    }
+
+    private fun checkRadiusAndOpenCamera(
+        jenisAbsen: String,
+        effectiveShift: String,
+        returnStepOnFailure: AttendanceStep
+    ) {
+        val currentState = _uiState.value
+        val role = currentState.role
+        val selectedSchedule = currentState.shiftSchedules.find { it.idShift.equals(effectiveShift, ignoreCase = true) }
+        val isExempt = AttendanceConfig.isShiftRadiusExempt(role, effectiveShift, selectedSchedule)
         val siteTarget = resolveAssignedSite(currentState)
 
         _uiState.update {
@@ -391,7 +490,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                                 maxRadiusMeter = target.maxRadiusMeter,
                                 isCheckingLocation = false,
                                 checkingJenisAbsen = null,
-                                attendanceStep = AttendanceStep.HOME,
+                                attendanceStep = returnStepOnFailure,
                                 radiusAlertMessage = alertMsg,
                                 feedback = SubmissionFeedback(
                                     isSuccess = false,
@@ -409,7 +508,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             gpsState = gpsResult,
                             isCheckingLocation = false,
                             checkingJenisAbsen = null,
-                            attendanceStep = AttendanceStep.HOME,
+                            attendanceStep = returnStepOnFailure,
                             radiusAlertMessage = alertMsg,
                             feedback = SubmissionFeedback(
                                 isSuccess = false,
@@ -426,7 +525,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                             gpsState = gpsResult,
                             isCheckingLocation = false,
                             checkingJenisAbsen = null,
-                            attendanceStep = AttendanceStep.HOME,
+                            attendanceStep = returnStepOnFailure,
                             radiusAlertMessage = alertMsg,
                             feedback = SubmissionFeedback(
                                 isSuccess = false,
@@ -450,10 +549,17 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
     fun stepBack() {
         _uiState.update {
-            if (it.isSubmitting) return@update it
+            if (it.isSubmitting || it.isCheckingLocation) return@update it
             when (it.attendanceStep) {
+                AttendanceStep.SELECT_SHIFT -> it.copy(attendanceStep = AttendanceStep.HOME, radiusAlertMessage = null)
                 AttendanceStep.CHECK_LOCATION -> it.copy(attendanceStep = AttendanceStep.HOME)
-                AttendanceStep.TAKE_PHOTO -> it.copy(attendanceStep = AttendanceStep.HOME)
+                AttendanceStep.TAKE_PHOTO -> it.copy(
+                    attendanceStep = if (it.jenisAbsen.equals("Masuk", ignoreCase = true)) {
+                        AttendanceStep.SELECT_SHIFT
+                    } else {
+                        AttendanceStep.HOME
+                    }
+                )
                 AttendanceStep.CONFIRM_SAVE -> it.copy(attendanceStep = AttendanceStep.TAKE_PHOTO)
                 AttendanceStep.HOME -> it
             }
@@ -465,15 +571,16 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun onShiftSelect(shift: String) {
-        val isExempt = AttendanceConfig.isRadiusExempt(_uiState.value.role, shift)
+        val selectedSchedule = _uiState.value.shiftSchedules.find { it.idShift.equals(shift, ignoreCase = true) }
+        val isExempt = AttendanceConfig.isShiftRadiusExempt(_uiState.value.role, shift, selectedSchedule)
         prefs.employeeShift = shift
         _uiState.update {
             it.copy(
                 shift = shift,
-                isRadiusExempt = isExempt
+                isRadiusExempt = isExempt,
+                radiusAlertMessage = null
             )
         }
-        refreshLocation()
     }
 
     fun onGuardPostChange(post: String) {
@@ -583,6 +690,25 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
         val isCrossDayPulang = isPulang && openMasuk != null && openMasuk.dateKey != dateKey
         val shiftDateKey = if (isCrossDayPulang && openMasuk != null) openMasuk.dateKey else dateKey
 
+        val savedMasukPair = if (isPulang) {
+            prefs.loadLastMasukShift(state.employeeId, openMasuk?.dateKey)
+        } else null
+        val effectiveShift = if (isPulang) {
+            AttendanceSessionResolver.resolveClockOutShift(
+                openMasuk = openMasuk,
+                savedMasukShift = savedMasukPair?.first,
+                savedMasukDateKey = savedMasukPair?.second,
+                currentUiShift = state.shift,
+                defaultShift = state.matchedEmployee?.defaultShift,
+                todayDateKey = dateKey
+            )
+        } else {
+            state.shift.ifBlank { state.matchedEmployee?.defaultShift?.ifBlank { "pagi" } ?: "pagi" }
+        }
+
+        val selectedSchedule = state.shiftSchedules.find { it.idShift.equals(effectiveShift, ignoreCase = true) }
+        val shiftDisplayName = selectedSchedule?.namaShift?.ifBlank { effectiveShift } ?: effectiveShift
+
         val payload = AttendancePayload(
             idPegawai = state.employeeId,
             nama = state.nama,
@@ -594,7 +720,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             jarak = dist,
             latitude = lat,
             longitude = lng,
-            shift = state.shift,
+            shift = effectiveShift,
             imageBase64 = selfie.base64DataUri,
             fileName = selfie.fileName,
             idLokasi = target.idLokasi,
@@ -603,10 +729,13 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             waktuMasuk = if (isMasuk) timeLabel else "",
             waktuPulang = if (isPulang) timeLabel else "",
             isCrossDay = isCrossDayPulang,
-            shiftDateKey = shiftDateKey
+            shiftDateKey = shiftDateKey,
+            shiftName = selectedSchedule?.namaShift ?: "",
+            driveFolderId = AttendanceConfig.ATTENDANCE_DRIVE_FOLDER_ID,
+            driveFolderUrl = AttendanceConfig.ATTENDANCE_DRIVE_FOLDER_URL
         )
 
-        _uiState.update { it.copy(isSubmitting = true) }
+        _uiState.update { it.copy(isSubmitting = true, shift = effectiveShift) }
         val result = repository.submitAttendance(state.runtimeConfig.gasWebAppUrl, payload)
 
         val entry = AttendanceLogEntry(
@@ -617,7 +746,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             nama = state.nama,
             role = state.role,
             jenisAbsen = state.jenisAbsen,
-            shift = state.shift,
+            shift = effectiveShift,
             lokasiKeterangan = target.namaLokasi,
             status = "Hadir",
             koordinat = coordStr,
@@ -630,7 +759,9 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
 
         val updatedHistory = repository.saveLocalAttendanceLog(entry)
         if (isMasuk) {
-            prefs.employeeShift = state.shift
+            prefs.saveLastMasukShift(state.employeeId, dateKey, effectiveShift)
+        } else {
+            prefs.employeeShift = effectiveShift
         }
 
         val firstName = state.nama.trim()
@@ -647,7 +778,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 attendanceStep = AttendanceStep.HOME,
                 capturedSelfie = null,
                 attendanceHistory = updatedHistory,
-                shift = state.shift,
+                shift = effectiveShift,
                 radiusAlertMessage = null,
                 feedback = SubmissionFeedback(
                     isSuccess = result.isOk,
@@ -656,11 +787,11 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     } else "Pemberitahuan",
                     message = when {
                         result.isOk && isCrossDayPulang && openMasuk != null ->
-                            "$kerjaBagusGreeting Absen pulang lintas hari ($timeLabel WIB) untuk shift ${AttendanceSessionResolver.formatShortDate(openMasuk.dateKey)} di ${target.namaLokasi} telah dikirim otomatis ke database!"
+                            "$kerjaBagusGreeting Absen pulang lintas hari ($timeLabel WIB) untuk shift $shiftDisplayName (${AttendanceSessionResolver.formatShortDate(openMasuk.dateKey)}) di ${target.namaLokasi} telah dikirim ke database & Google Drive!"
                         result.isOk && isPulang ->
-                            "$kerjaBagusGreeting Foto & waktu pulang ($timeLabel WIB) di ${target.namaLokasi} telah dikirim otomatis ke database. Selamat beristirahat!"
+                            "$kerjaBagusGreeting Foto & waktu pulang ($timeLabel WIB) shift $shiftDisplayName di ${target.namaLokasi} telah dikirim ke database & Google Drive!"
                         result.isOk ->
-                            "Foto & waktu masuk ($timeLabel WIB) di ${target.namaLokasi} telah dikirim otomatis ke database untuk ${state.nama}."
+                            "Jadwal shift $shiftDisplayName, waktu masuk ($timeLabel WIB) di ${target.namaLokasi}, dan foto telah dikirim ke database & Google Drive!"
                         else -> result.message
                     }
                 )
@@ -890,15 +1021,56 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             val res = repository.refreshAttendanceFromServer(state.runtimeConfig.googleSheetCsvUrl)
             if (res.isSuccess) {
                 val logs = res.getOrThrow()
+                val userLogs = logs.filter { it.idPegawai.equals(state.employeeId, ignoreCase = true) }
+                val currentStatus = AttendanceSessionResolver.resolveCurrentStatus(userLogs)
+                val activeMasuk = currentStatus.activeMasuk
+                val savedMasukPair = prefs.loadLastMasukShift(state.employeeId, activeMasuk?.dateKey)
+                val syncedShift = if (activeMasuk != null) {
+                    AttendanceSessionResolver.resolveClockOutShift(
+                        openMasuk = activeMasuk,
+                        savedMasukShift = savedMasukPair?.first,
+                        savedMasukDateKey = savedMasukPair?.second,
+                        currentUiShift = state.shift,
+                        defaultShift = state.matchedEmployee?.defaultShift
+                    )
+                } else {
+                    state.shift
+                }
+                if (activeMasuk != null && activeMasuk.shift.isNotBlank()) {
+                    prefs.saveLastMasukShift(state.employeeId, activeMasuk.dateKey, activeMasuk.shift)
+                }
                 _uiState.update {
+                    val matchedSchedule = it.shiftSchedules.find { s -> s.idShift.equals(syncedShift, ignoreCase = true) }
                     it.copy(
                         isSyncing = false,
                         attendanceHistory = logs,
+                        shift = syncedShift,
+                        isRadiusExempt = AttendanceConfig.isShiftRadiusExempt(it.role, syncedShift, matchedSchedule),
                         syncMessage = "Data absensi berhasil diperbarui dari server."
                     )
                 }
             } else {
                 syncEmployeesOnline()
+            }
+        }
+    }
+
+    fun syncShiftSchedulesOnline() {
+        val state = _uiState.value
+        viewModelScope.launch {
+            val res = repository.syncShiftSchedulesOnline(
+                csvUrl = state.runtimeConfig.googleSheetCsvUrl,
+                gasUrl = state.runtimeConfig.gasWebAppUrl
+            )
+            if (res.isSuccess) {
+                val schedules = res.getOrThrow()
+                _uiState.update { current ->
+                    val matchedSchedule = schedules.find { it.idShift.equals(current.shift, ignoreCase = true) }
+                    current.copy(
+                        shiftSchedules = schedules,
+                        isRadiusExempt = AttendanceConfig.isShiftRadiusExempt(current.role, current.shift, matchedSchedule)
+                    )
+                }
             }
         }
     }
@@ -911,6 +1083,12 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 csvUrl = state.runtimeConfig.googleSheetCsvUrl,
                 gasUrl = state.runtimeConfig.gasWebAppUrl
             )
+            val shiftRes = repository.syncShiftSchedulesOnline(
+                csvUrl = state.runtimeConfig.googleSheetCsvUrl,
+                gasUrl = state.runtimeConfig.gasWebAppUrl
+            )
+            val updatedSchedules = shiftRes.getOrElse { state.shiftSchedules }
+
             if (res.isSuccess) {
                 val employees = res.getOrThrow()
                 val locations = repository.loadInitialLocations()
@@ -946,17 +1124,19 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     )
 
                     _uiState.update {
+                        val matchedSchedule = updatedSchedules.find { s -> s.idShift.equals(it.shift, ignoreCase = true) }
                         it.copy(
                             isSyncing = false,
-                            syncMessage = "Berhasil! ${employees.size} petugas tersinkron.",
+                            syncMessage = "Berhasil! ${employees.size} petugas & ${updatedSchedules.size} shift tersinkron.",
                             sheetEmployees = employees,
                             siteLocations = locations,
+                            shiftSchedules = updatedSchedules,
                             matchedEmployee = matched,
                             nama = dbName,
                             role = dbRole,
                             idLokasi = syncedTarget.idLokasi,
                             lokasiKeterangan = syncedTarget.namaLokasi.ifBlank { dbLocation },
-                            isRadiusExempt = AttendanceConfig.isRadiusExempt(dbRole, it.shift),
+                            isRadiusExempt = AttendanceConfig.isShiftRadiusExempt(dbRole, it.shift, matchedSchedule),
                             maxRadiusMeter = syncedTarget.maxRadiusMeter
                         )
                     }
@@ -964,9 +1144,10 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update {
                         it.copy(
                             isSyncing = false,
-                            syncMessage = "Berhasil! ${employees.size} petugas tersinkron.",
+                            syncMessage = "Berhasil! ${employees.size} petugas & ${updatedSchedules.size} shift tersinkron.",
                             sheetEmployees = employees,
-                            siteLocations = locations
+                            siteLocations = locations,
+                            shiftSchedules = updatedSchedules
                         )
                     }
                 }
@@ -974,6 +1155,7 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
+                        shiftSchedules = updatedSchedules,
                         syncMessage = "Sinkronisasi gagal: ${res.exceptionOrNull()?.message ?: "Periksa URL"}"
                     )
                 }
@@ -1011,13 +1193,15 @@ class AttendanceViewModel(application: Application) : AndroidViewModel(applicati
             val res = repository.importCsvIntoDatabase(text)
             if (res.isSuccess) {
                 val (employees, locations, logs) = res.getOrThrow()
+                val shiftSchedules = repository.loadInitialShiftSchedules()
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
                         sheetEmployees = employees,
                         siteLocations = locations,
+                        shiftSchedules = shiftSchedules,
                         attendanceHistory = logs,
-                        syncMessage = "Berhasil! ${employees.size} petugas & ${logs.size} catatan diimpor."
+                        syncMessage = "Berhasil! ${employees.size} petugas, ${shiftSchedules.size} shift & ${logs.size} catatan diimpor."
                     )
                 }
             } else {

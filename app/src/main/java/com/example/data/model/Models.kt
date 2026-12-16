@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 
 enum class AttendanceStep {
     HOME,
+    SELECT_SHIFT,
     CHECK_LOCATION,
     TAKE_PHOTO,
     CONFIRM_SAVE
@@ -33,6 +34,37 @@ data class SiteLocation(
     val longitude: Double? = null,
     val radiusMeter: Double? = null
 )
+
+data class ShiftSchedule(
+    val idShift: String,
+    val namaShift: String,
+    val jamMulai: String = "",
+    val jamSelesai: String = "",
+    val status: String = "Aktif",
+    val isFleksibel: Boolean = false,
+    val locationIds: List<String> = emptyList()
+) {
+    val isActive: Boolean
+        get() = status.isBlank() ||
+            status.equals("Aktif", ignoreCase = true) ||
+            status.equals("Active", ignoreCase = true)
+
+    val timeRangeLabel: String
+        get() = when {
+            jamMulai.isNotBlank() && jamSelesai.isNotBlank() -> "$jamMulai - $jamSelesai WIB"
+            isFleksibel -> "Jam Kerja Fleksibel"
+            else -> "Sesuai Jadwal Database"
+        }
+
+    fun matchesLocation(employeeLocationId: String): Boolean {
+        if (locationIds.isEmpty() || employeeLocationId.isBlank()) return true
+        val cleanTarget = employeeLocationId.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        return locationIds.any {
+            it.trim().equals(employeeLocationId.trim(), ignoreCase = true) ||
+                it.trim().uppercase().replace(Regex("[^A-Z0-9]"), "") == cleanTarget
+        }
+    }
+}
 
 data class SheetEmployee(
     val idPegawai: String,
@@ -138,7 +170,10 @@ data class AttendancePayload(
     val waktuMasuk: String = "",
     val waktuPulang: String = "",
     val isCrossDay: Boolean = false,
-    val shiftDateKey: String = ""
+    val shiftDateKey: String = "",
+    val shiftName: String = "",
+    val driveFolderId: String = com.example.data.config.AttendanceConfig.ATTENDANCE_DRIVE_FOLDER_ID,
+    val driveFolderUrl: String = com.example.data.config.AttendanceConfig.ATTENDANCE_DRIVE_FOLDER_URL
 )
 
 data class AttendanceLogEntry(

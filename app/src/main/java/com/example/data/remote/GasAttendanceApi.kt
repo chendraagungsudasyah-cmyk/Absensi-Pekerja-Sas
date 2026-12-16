@@ -49,8 +49,23 @@ class GasAttendanceApi(
             put("latitude", payload.latitude)
             put("longitude", payload.longitude)
             put("shift", payload.shift)
+            if (payload.jenisAbsen.equals("Pulang", ignoreCase = true) && payload.shift.isNotBlank()) {
+                put("shiftMasuk", payload.shift)
+            }
+            if (payload.shiftName.isNotBlank()) {
+                put("namaShift", payload.shiftName)
+                put("jadwalShift", payload.shiftName)
+            }
             put("imageBase64", payload.imageBase64)
             put("fileName", payload.fileName)
+            if (payload.driveFolderId.isNotBlank()) {
+                put("driveFolderId", payload.driveFolderId)
+                put("folderId", payload.driveFolderId)
+            }
+            if (payload.driveFolderUrl.isNotBlank()) {
+                put("driveFolderUrl", payload.driveFolderUrl)
+                put("folderUrl", payload.driveFolderUrl)
+            }
             if (payload.idLokasi.isNotBlank()) put("idLokasi", payload.idLokasi)
             if (payload.tanggal.isNotBlank()) put("tanggal", payload.tanggal)
             if (payload.waktuAbsen.isNotBlank()) put("waktuAbsen", payload.waktuAbsen)

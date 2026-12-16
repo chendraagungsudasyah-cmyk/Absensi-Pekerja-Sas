@@ -9,9 +9,10 @@ import androidx.room.RoomDatabase
     entities = [
         EmployeeEntity::class,
         SiteLocationEntity::class,
+        ShiftScheduleEntity::class,
         AttendanceLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class AbsensiDatabase : RoomDatabase() {

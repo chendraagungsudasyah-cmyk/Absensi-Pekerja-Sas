@@ -4,6 +4,7 @@ import androidx.room.Entity
 import androidx.room.PrimaryKey
 import com.example.data.model.AttendanceLogEntry
 import com.example.data.model.SheetEmployee
+import com.example.data.model.ShiftSchedule
 import com.example.data.model.SiteLocation
 
 @Entity(tableName = "employees")
@@ -77,6 +78,41 @@ data class SiteLocationEntity(
             latitude = site.latitude,
             longitude = site.longitude,
             radiusMeter = site.radiusMeter
+        )
+    }
+}
+
+@Entity(tableName = "shift_schedules")
+data class ShiftScheduleEntity(
+    @PrimaryKey val idShift: String,
+    val namaShift: String,
+    val jamMulai: String,
+    val jamSelesai: String,
+    val status: String,
+    val isFleksibel: Boolean,
+    val locationIdsCsv: String
+) {
+    fun toModel(): ShiftSchedule = ShiftSchedule(
+        idShift = idShift,
+        namaShift = namaShift,
+        jamMulai = jamMulai,
+        jamSelesai = jamSelesai,
+        status = status,
+        isFleksibel = isFleksibel,
+        locationIds = locationIdsCsv.split(",")
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+    )
+
+    companion object {
+        fun fromModel(schedule: ShiftSchedule): ShiftScheduleEntity = ShiftScheduleEntity(
+            idShift = schedule.idShift.trim(),
+            namaShift = schedule.namaShift,
+            jamMulai = schedule.jamMulai,
+            jamSelesai = schedule.jamSelesai,
+            status = schedule.status,
+            isFleksibel = schedule.isFleksibel,
+            locationIdsCsv = schedule.locationIds.joinToString(",") { it.trim() }
         )
     }
 }

@@ -34,7 +34,9 @@ class AttendancePreferences(context: Context) {
         private const val KEY_PATROL_JSON = "patrol_json"
         private const val KEY_EMPLOYEES_JSON = "cached_employees_json"
         private const val KEY_LOCATIONS_JSON = "cached_locations_json"
+        private const val KEY_SHIFTS_JSON = "cached_shifts_json"
         private const val KEY_CSV_DB_SIGNATURE = "csv_database_signature"
+        private const val KEY_SHIFT_CSV_SIGNATURE = "shift_csv_signature"
     }
 
     // Session
@@ -73,6 +75,10 @@ class AttendancePreferences(context: Context) {
     var csvDatabaseSignature: String
         get() = prefs.getString(KEY_CSV_DB_SIGNATURE, "") ?: ""
         set(value) = prefs.edit().putString(KEY_CSV_DB_SIGNATURE, value).apply()
+
+    var shiftCsvSignature: String
+        get() = prefs.getString(KEY_SHIFT_CSV_SIGNATURE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_SHIFT_CSV_SIGNATURE, value).apply()
 
     fun saveProfilePhoto(employeeId: String, base64: String?) {
         val cleanId = employeeId.trim().uppercase()
@@ -132,6 +138,39 @@ class AttendancePreferences(context: Context) {
                 obj.optString("role", ""),
                 obj.optString("location", "")
             )
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun saveLastMasukShift(employeeId: String, dateKey: String, shiftId: String) {
+        val cleanId = employeeId.trim().uppercase()
+        val cleanShift = shiftId.trim()
+        if (cleanId.isEmpty() || cleanShift.isEmpty()) return
+        val obj = JSONObject().apply {
+            put("shift", cleanShift)
+            put("dateKey", dateKey.trim())
+            put("savedAt", System.currentTimeMillis())
+        }
+        prefs.edit()
+            .putString("last_masuk_shift_$cleanId", obj.toString())
+            .putString(KEY_EMPLOYEE_SHIFT, cleanShift)
+            .apply()
+    }
+
+    fun loadLastMasukShift(employeeId: String, expectedDateKey: String? = null): Pair<String, String>? {
+        val cleanId = employeeId.trim().uppercase()
+        if (cleanId.isEmpty()) return null
+        val raw = prefs.getString("last_masuk_shift_$cleanId", null) ?: return null
+        return try {
+            val obj = JSONObject(raw)
+            val shift = obj.optString("shift", "").trim()
+            val dateKey = obj.optString("dateKey", "").trim()
+            if (shift.isEmpty()) return null
+            if (!expectedDateKey.isNullOrBlank() && dateKey.isNotEmpty() && dateKey != expectedDateKey.trim()) {
+                return null
+            }
+            shift to dateKey
         } catch (_: Exception) {
             null
         }
@@ -552,6 +591,54 @@ class AttendancePreferences(context: Context) {
                         radiusMeter = if (obj.has("radiusMeter")) obj.optDouble("radiusMeter") else null
                     )
                 )
+            }
+        } catch (_: Exception) {}
+        return list
+    }
+
+    // Cached Shift Schedules
+    fun saveShiftSchedules(schedules: List<ShiftSchedule>) {
+        val arr = JSONArray()
+        for (item in schedules) {
+            val obj = JSONObject().apply {
+                put("idShift", item.idShift)
+                put("namaShift", item.namaShift)
+                put("jamMulai", item.jamMulai)
+                put("jamSelesai", item.jamSelesai)
+                put("status", item.status)
+                put("isFleksibel", item.isFleksibel)
+                put("locationIdsCsv", item.locationIds.joinToString(","))
+            }
+            arr.put(obj)
+        }
+        prefs.edit().putString(KEY_SHIFTS_JSON, arr.toString()).apply()
+    }
+
+    fun loadCachedShiftSchedules(): List<ShiftSchedule> {
+        val raw = prefs.getString(KEY_SHIFTS_JSON, null) ?: return emptyList()
+        val list = mutableListOf<ShiftSchedule>()
+        try {
+            val arr = JSONArray(raw)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val idShift = obj.optString("idShift")
+                val namaShift = obj.optString("namaShift")
+                if (idShift.isNotBlank() && namaShift.isNotBlank()) {
+                    list.add(
+                        ShiftSchedule(
+                            idShift = idShift,
+                            namaShift = namaShift,
+                            jamMulai = obj.optString("jamMulai"),
+                            jamSelesai = obj.optString("jamSelesai"),
+                            status = obj.optString("status", "Aktif"),
+                            isFleksibel = obj.optBoolean("isFleksibel", false),
+                            locationIds = obj.optString("locationIdsCsv")
+                                .split(",")
+                                .map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                        )
+                    )
+                }
             }
         } catch (_: Exception) {}
         return list

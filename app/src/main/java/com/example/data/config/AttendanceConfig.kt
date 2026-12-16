@@ -10,6 +10,8 @@ object AttendanceConfig {
     const val DEFAULT_GOOGLE_SHEET_CSV_URL = "https://docs.google.com/spreadsheets/d/1QvGqORvwZMhVD_jKPe4-JcemvmHRJFOtsQIWoP5lcCY/gviz/tq?tqx=out:csv&sheet=Users"
     const val OVERTIME_DRIVE_FOLDER_ID = "19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw"
     const val OVERTIME_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw?usp=drive_link"
+    const val ATTENDANCE_DRIVE_FOLDER_ID = "19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw"
+    const val ATTENDANCE_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw?usp=sharing"
 
     const val SHIFT_MOBILE = "Mobile"
     const val NIGHT_SHIFT_START_HOUR = 22
@@ -101,11 +103,12 @@ object AttendanceConfig {
 
     fun getShiftStartTime(shiftId: String): Pair<Int, Int>? {
         return when (normalizeShiftId(shiftId)) {
-            "pagi", "st1" -> 6 to 0
-            "shift0716", "st3" -> 7 to 0
+            "pagi", "st1", "jdwmuqlenmz" -> 6 to 0
+            "shift0716", "st3", "jdwmwa3y7a1" -> 7 to 0
             "shift1019" -> 10 to 0
-            "st2" -> 12 to 0
+            "st2", "jdwmuxmvl13" -> 12 to 0
             "sore" -> 14 to 0
+            "jdwmuqlepsj" -> 18 to 0
             "malam" -> NIGHT_SHIFT_START_HOUR to NIGHT_SHIFT_START_MINUTE
             else -> null
         }
@@ -119,6 +122,14 @@ object AttendanceConfig {
 
     fun isRadiusExempt(role: String, shift: String): Boolean {
         return isSupervisorRole(role) && shift.trim().equals(SHIFT_MOBILE, ignoreCase = true)
+    }
+
+    fun isShiftRadiusExempt(
+        role: String,
+        shift: String,
+        schedule: com.example.data.model.ShiftSchedule? = null
+    ): Boolean {
+        return isRadiusExempt(role, shift) || schedule?.isFleksibel == true
     }
 
     fun normalizeGasWebAppUrl(raw: String): String {
@@ -166,13 +177,25 @@ object AttendanceConfig {
     fun deriveLocationsSheetCsvUrls(raw: String): List<String> {
         val sheetId = extractSpreadsheetId(raw) ?: return emptyList()
         return listOf(
-            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Lokasi",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Lokasi%20Kerja",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Lokasi",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Master%20Lokasi",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Data%20Lokasi",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Locations",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Sites",
             "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Pos"
+        )
+    }
+
+    fun deriveShiftSchedulesSheetCsvUrls(raw: String): List<String> {
+        val sheetId = extractSpreadsheetId(raw) ?: return emptyList()
+        return listOf(
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Jadwal%20Shift",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=JadwalShift",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Jadwal",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Master%20Shift",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Shift",
+            "https://docs.google.com/spreadsheets/d/$sheetId/gviz/tq?tqx=out:csv&sheet=Shifts"
         )
     }
 

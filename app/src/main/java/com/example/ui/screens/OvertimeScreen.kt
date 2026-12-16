@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -81,22 +90,41 @@ fun OvertimeScreen(
     var showCamera by remember { mutableStateOf(false) }
     var capturedBitmap by remember { mutableStateOf<Bitmap?>(null) }
 
-    if (showCamera) {
-        CameraSelfieView(
-            onPhotoCaptured = { bitmap, _ ->
-                capturedBitmap = bitmap
-                showCamera = false
-            },
-            onCancel = { showCamera = false }
-        )
-        return
+    BackHandler(enabled = showCamera) {
+        showCamera = false
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
-    ) {
+    AnimatedContent(
+        targetState = showCamera,
+        transitionSpec = {
+            if (targetState) {
+                (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 } +
+                    fadeIn(tween(220)))
+                    .togetherWith(fadeOut(tween(180)))
+            } else {
+                fadeIn(tween(220))
+                    .togetherWith(
+                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 } +
+                            fadeOut(tween(180))
+                    )
+            }
+        },
+        label = "overtime_camera_transition"
+    ) { cameraOpen ->
+        if (cameraOpen) {
+            CameraSelfieView(
+                onPhotoCaptured = { bitmap, _ ->
+                    capturedBitmap = bitmap
+                    showCamera = false
+                },
+                onCancel = { showCamera = false }
+            )
+        } else {
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+            ) {
         WorkerTopHeader(
             workerName = uiState.nama,
             workerRole = uiState.role,
@@ -361,6 +389,8 @@ fun OvertimeScreen(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

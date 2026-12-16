@@ -3,6 +3,7 @@ package com.example.data.util
 import com.example.data.config.AttendanceConfig
 import com.example.data.model.AttendanceLogEntry
 import com.example.data.model.SheetEmployee
+import com.example.data.model.ShiftSchedule
 import com.example.data.model.SiteLocation
 import java.io.BufferedReader
 import java.io.InputStream
@@ -97,6 +98,180 @@ object CsvParser {
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    fun isShiftScheduleSheet(rawText: String): Boolean {
+        val trimmed = rawText.trim()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            return trimmed.contains("idShift", ignoreCase = true) ||
+                trimmed.contains("namaShift", ignoreCase = true)
+        }
+        val lines = rawText.lines().filter { it.trim().isNotEmpty() }
+        if (lines.size <= 1) return false
+        val normHeader = parseCsvLine(lines.first()).map { normalizeKey(it) }
+        if (
+            normHeader.contains("timestamp") ||
+            findColumn(normHeader, "idpegawai", "idpetugas", "iduser", "jenisabsen", "password") >= 0
+        ) {
+            return false
+        }
+        val idIdx = findColumn(normHeader, "idshift", "kodeshift", "shiftid", "id")
+        val nameIdx = findColumn(normHeader, "namashift", "namajadwal", "shift", "nama", "name")
+        return idIdx >= 0 && nameIdx >= 0 && idIdx != nameIdx
+    }
+
+    fun parseShiftSchedules(rawText: String): List<ShiftSchedule> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            val jsonParsed = parseShiftSchedulesFromJson(trimmed)
+            if (jsonParsed.isNotEmpty()) return jsonParsed
+        }
+
+        val lines = rawText.lines().filter { it.trim().isNotEmpty() }
+        if (lines.size <= 1) return emptyList()
+
+        val parsedLines = lines.map { parseCsvLine(it) }
+        val header = parsedLines.firstOrNull() ?: return emptyList()
+        val normHeader = header.map { normalizeKey(it) }
+
+        if (
+            normHeader.contains("timestamp") ||
+            findColumn(normHeader, "idpegawai", "idpetugas", "iduser", "jenisabsen", "password") >= 0
+        ) {
+            return emptyList()
+        }
+
+        val idIdx = findColumn(normHeader, "idshift", "kodeshift", "shiftid", "id")
+        val nameIdx = findColumn(normHeader, "namashift", "namajadwal", "shift", "nama", "name")
+        if (idIdx < 0 || nameIdx < 0 || idIdx == nameIdx) return emptyList()
+
+        val startIdx = findColumn(normHeader, "jammulai", "mulai", "starttime", "masuk", "jammask")
+        val endIdx = findColumn(normHeader, "jamselesai", "selesai", "endtime", "pulang", "jampulang")
+        val statusIdx = findColumn(normHeader, "status", "statusaktif")
+        val flexIdx = findColumn(normHeader, "fleksibel", "flexible", "bebasradius")
+        val locIdx = findColumn(normHeader, "idlokasi", "kodelokasi", "locationid", "lokasi")
+
+        val result = mutableListOf<ShiftSchedule>()
+        for (row in parsedLines.drop(1)) {
+            val idShift = row.getOrNull(idIdx)?.trim() ?: continue
+            val namaShift = row.getOrNull(nameIdx)?.trim() ?: continue
+            if (idShift.isEmpty() || namaShift.isEmpty()) continue
+            val status = row.getOrNull(statusIdx)?.trim()?.ifEmpty { "Aktif" } ?: "Aktif"
+            val flexRaw = row.getOrNull(flexIdx)?.trim()?.lowercase() ?: ""
+            val isFlex = flexRaw in setOf("ya", "yes", "true", "1", "fleksibel")
+            val locRaw = row.getOrNull(locIdx)?.trim() ?: ""
+            val locIds = locRaw.split(",", ";")
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            val schedule = ShiftSchedule(
+                idShift = idShift,
+                namaShift = namaShift,
+                jamMulai = row.getOrNull(startIdx)?.trim() ?: "",
+                jamSelesai = row.getOrNull(endIdx)?.trim() ?: "",
+                status = status,
+                isFleksibel = isFlex,
+                locationIds = locIds
+            )
+            if (schedule.isActive) {
+                result.add(schedule)
+            }
+        }
+        return result.distinctBy { it.idShift.trim().lowercase() }
+    }
+
+    private fun parseShiftSchedulesFromJson(rawJson: String): List<ShiftSchedule> {
+        return try {
+            val array = if (rawJson.startsWith("[")) {
+                org.json.JSONArray(rawJson)
+            } else {
+                val obj = org.json.JSONObject(rawJson)
+                obj.optJSONArray("data")
+                    ?: obj.optJSONArray("jadwal")
+                    ?: obj.optJSONArray("jadwalShift")
+                    ?: obj.optJSONArray("shifts")
+                    ?: obj.optJSONArray("rows")
+                    ?: return emptyList()
+            }
+            val result = mutableListOf<ShiftSchedule>()
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+                val idShift = findJsonField(item, "idShift", "id_shift", "kodeShift", "shiftId", "id").trim()
+                val namaShift = findJsonField(item, "namaShift", "nama_shift", "namaJadwal", "nama", "name", "shift").trim()
+                if (idShift.isNotEmpty() && namaShift.isNotEmpty()) {
+                    val jamMulai = findJsonField(item, "jamMulai", "jam_mulai", "startTime", "mulai").trim()
+                    val jamSelesai = findJsonField(item, "jamSelesai", "jam_selesai", "endTime", "selesai").trim()
+                    val status = findJsonField(item, "status", "statusAktif").trim().ifEmpty { "Aktif" }
+                    val flexRaw = findJsonField(item, "fleksibel", "flexible", "isFleksibel").trim().lowercase()
+                    val isFlex = flexRaw in setOf("ya", "yes", "true", "1", "fleksibel")
+                    val locRaw = findJsonField(item, "idLokasi", "id_lokasi", "locationId", "lokasi").trim()
+                    val locIds = locRaw.split(",", ";").map { it.trim() }.filter { it.isNotEmpty() }
+
+                    val schedule = ShiftSchedule(
+                        idShift = idShift,
+                        namaShift = namaShift,
+                        jamMulai = jamMulai,
+                        jamSelesai = jamSelesai,
+                        status = status,
+                        isFleksibel = isFlex,
+                        locationIds = locIds
+                    )
+                    if (schedule.isActive) {
+                        result.add(schedule)
+                    }
+                }
+            }
+            result.distinctBy { it.idShift.trim().lowercase() }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun inferShiftSchedulesFromDatabase(
+        existingSchedules: List<ShiftSchedule>,
+        logs: List<AttendanceLogEntry>,
+        employees: List<SheetEmployee>
+    ): List<ShiftSchedule> {
+        val merged = linkedMapOf<String, ShiftSchedule>()
+        existingSchedules.forEach { schedule ->
+            if (schedule.isActive && schedule.idShift.isNotBlank()) {
+                merged[schedule.idShift.trim().lowercase()] = schedule
+            }
+        }
+
+        val dbShiftIds = (logs.map { it.shift } + employees.map { it.defaultShift })
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinctBy { it.lowercase() }
+
+        for (rawShift in dbShiftIds) {
+            val key = rawShift.lowercase()
+            if (!merged.containsKey(key)) {
+                val startPair = AttendanceConfig.getShiftStartTime(rawShift)
+                val startStr = startPair?.let { "%02d:%02d".format(it.first, it.second) } ?: ""
+                val displayName = when (key) {
+                    "pagi" -> "Shift Pagi"
+                    "sore" -> "Shift Sore"
+                    "malam" -> "Shift Malam"
+                    "st1" -> "Shift ST1"
+                    "st2" -> "Shift ST2"
+                    "st3" -> "Shift ST3"
+                    "shift0716" -> "Mobile 1"
+                    "shift1019" -> "Mobile 2"
+                    else -> rawShift
+                }
+                merged[key] = ShiftSchedule(
+                    idShift = rawShift,
+                    namaShift = displayName,
+                    jamMulai = startStr,
+                    jamSelesai = "",
+                    status = "Aktif",
+                    isFleksibel = rawShift.equals(AttendanceConfig.SHIFT_MOBILE, ignoreCase = true)
+                )
+            }
+        }
+        return merged.values.toList()
     }
 
     private fun findJsonField(obj: org.json.JSONObject, vararg keys: String): String {

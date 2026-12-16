@@ -136,7 +136,7 @@ class ExampleUnitTest {
         assertEquals("SAS011", employees.last().idPegawai)
         assertTrue(locations.isNotEmpty())
         assertTrue("Expected >= 1000 attendance logs", logs.size >= 1000)
-        assertEquals("2026-12-09", logs.first().dateKey)
+        assertEquals("2026-12-15", logs.first().dateKey)
         assertEquals("SAS001", logs.first().idPegawai)
     }
 
@@ -375,5 +375,102 @@ class ExampleUnitTest {
         assertEquals(14, summary.totalDays)
         assertEquals(4, summary.takenDays)
         assertEquals(10, summary.remainingDays)
+    }
+
+    @Test
+    fun testCsvParser_parsesBundledJadwalShiftAndLocationFiltering() {
+        val candidates = listOf(
+            File("src/main/assets/jadwal_shift.csv"),
+            File("app/src/main/assets/jadwal_shift.csv")
+        )
+        val csvFile = candidates.firstOrNull { it.exists() }
+        assertNotNull("jadwal_shift.csv asset must exist", csvFile)
+
+        val csvText = csvFile!!.readText()
+        assertTrue(CsvParser.isShiftScheduleSheet(csvText))
+
+        val schedules = CsvParser.parseShiftSchedules(csvText)
+        assertTrue("Expected >= 10 active shift schedules", schedules.size >= 10)
+
+        val jakartaNight = schedules.firstOrNull { it.idShift == "jdwmuqlepsj" }
+        assertNotNull(jakartaNight)
+        assertEquals("Malam Pagi", jakartaNight!!.namaShift)
+        assertEquals("18:00 - 06:00 WIB", jakartaNight.timeRangeLabel)
+        assertTrue(jakartaNight.matchesLocation("lokmuwn5pl9"))
+        assertFalse(jakartaNight.matchesLocation("lokmuwnbg2d"))
+
+        val dinasLuar = schedules.firstOrNull { it.idShift == "jdwmuw9rzgu" }
+        assertNotNull(dinasLuar)
+        assertTrue(dinasLuar!!.isFleksibel)
+        assertTrue(AttendanceConfig.isShiftRadiusExempt("Petugas", dinasLuar.idShift, dinasLuar))
+    }
+
+    @Test
+    fun testAttendancePayload_defaultsToTargetDriveFolder() {
+        val payload = com.example.data.model.AttendancePayload(
+            idPegawai = "SAS007",
+            nama = "IRFAN",
+            role = "Petugas",
+            jenisAbsen = "Masuk",
+            lokasiKeterangan = "Menara Bripens Jakarta",
+            koordinat = "-6.224285,106.817017",
+            jarak = 12.0,
+            latitude = -6.224285,
+            longitude = 106.817017,
+            shift = "jdwmuqlenmz",
+            shiftName = "Pagi Siang",
+            imageBase64 = "data:image/jpeg;base64,abc",
+            fileName = "masuk.jpg"
+        )
+        assertEquals("19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw", payload.driveFolderId)
+        assertTrue(payload.driveFolderUrl.contains("19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw"))
+        assertEquals("Pagi Siang", payload.shiftName)
+    }
+
+    @Test
+    fun testClockOutShiftResolution_preservesActiveMasukAndSavedShift() {
+        val activeMasuk = createLog("10", "2026-12-15", "06:00:00", "Masuk", "jdwmuqlenmz")
+        val resolvedFromOpen = AttendanceSessionResolver.resolveClockOutShift(
+            openMasuk = activeMasuk,
+            savedMasukShift = "jdwmuxmvl13",
+            savedMasukDateKey = "2026-12-15",
+            currentUiShift = "pagi",
+            defaultShift = "sore",
+            todayDateKey = "2026-12-15"
+        )
+        assertEquals("jdwmuqlenmz", resolvedFromOpen)
+
+        val openMasukBlankShift = createLog("11", "2026-12-14", "18:05:00", "Masuk", "")
+        val resolvedFromSavedCrossDay = AttendanceSessionResolver.resolveClockOutShift(
+            openMasuk = openMasukBlankShift,
+            savedMasukShift = "jdwmuqlepsj",
+            savedMasukDateKey = "2026-12-14",
+            currentUiShift = "pagi",
+            defaultShift = "pagi",
+            todayDateKey = "2026-12-15"
+        )
+        assertEquals("jdwmuqlepsj", resolvedFromSavedCrossDay)
+
+        val pulangPayload = com.example.data.model.AttendancePayload(
+            idPegawai = "SAS007",
+            nama = "IRFAN",
+            role = "Petugas",
+            jenisAbsen = "Pulang",
+            lokasiKeterangan = "Menara Bripens Jakarta",
+            koordinat = "-6.224285,106.817017",
+            jarak = 10.0,
+            latitude = -6.224285,
+            longitude = 106.817017,
+            shift = resolvedFromSavedCrossDay,
+            shiftName = "Malam Pagi",
+            imageBase64 = "data:image/jpeg;base64,abc",
+            fileName = "pulang.jpg",
+            isCrossDay = true,
+            shiftDateKey = "2026-12-14"
+        )
+        assertEquals("jdwmuqlepsj", pulangPayload.shift)
+        assertEquals("Malam Pagi", pulangPayload.shiftName)
+        assertEquals("19Eng_-V0tmB4KG5mLh1TlVv2yRvJMQUw", pulangPayload.driveFolderId)
+        assertTrue(pulangPayload.isCrossDay)
     }
 }

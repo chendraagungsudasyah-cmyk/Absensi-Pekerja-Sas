@@ -7,6 +7,7 @@ import com.example.data.local.db.AbsensiDao
 import com.example.data.local.db.AbsensiDatabase
 import com.example.data.local.db.AttendanceLogEntity
 import com.example.data.local.db.EmployeeEntity
+import com.example.data.local.db.ShiftScheduleEntity
 import com.example.data.local.db.SiteLocationEntity
 import com.example.data.location.LocationTracker
 import com.example.data.model.*
@@ -46,73 +47,104 @@ class AttendanceRepository(
             ""
         }
 
+        val shiftCsvText = try {
+            context.assets.open("jadwal_shift.csv").use { stream ->
+                CsvParser.readStreamToString(stream)
+            }
+        } catch (_: Exception) {
+            ""
+        }
+
         val currentSig = if (csvText.isNotEmpty()) "${csvText.length}:${csvText.hashCode()}" else ""
+        val currentShiftSig = if (shiftCsvText.isNotEmpty()) "${shiftCsvText.length}:${shiftCsvText.hashCode()}" else ""
         val existingEmployees = dao.getAllEmployees()
         val existingLogCount = dao.countAttendanceLogs()
+        val existingShifts = dao.getAllShiftSchedules()
         val needsReseed = (currentSig.isNotEmpty() && preferences.csvDatabaseSignature != currentSig) ||
             existingEmployees.isEmpty() ||
             existingLogCount == 0
+        val needsShiftReseed = (currentShiftSig.isNotEmpty() && preferences.shiftCsvSignature != currentShiftSig) ||
+            existingShifts.isEmpty()
 
-        if (!needsReseed) return@withLock
+        if (!needsReseed && !needsShiftReseed) return@withLock
 
         val parsedEmployees = if (csvText.isNotEmpty()) CsvParser.parseEmployees(csvText) else emptyList()
         val parsedLogs = if (csvText.isNotEmpty()) CsvParser.parseAttendanceLogs(csvText) else emptyList()
+        val parsedShifts = if (shiftCsvText.isNotEmpty()) CsvParser.parseShiftSchedules(shiftCsvText) else emptyList()
 
-        val map = (if (parsedEmployees.isNotEmpty()) parsedEmployees else defaultList)
-            .associateBy { it.idPegawai.uppercase() }
-            .toMutableMap()
-        for (def in defaultList) {
-            if (!map.containsKey(def.idPegawai.uppercase())) {
-                map[def.idPegawai.uppercase()] = def
+        if (needsReseed) {
+            val map = (if (parsedEmployees.isNotEmpty()) parsedEmployees else defaultList)
+                .associateBy { it.idPegawai.uppercase() }
+                .toMutableMap()
+            for (def in defaultList) {
+                if (!map.containsKey(def.idPegawai.uppercase())) {
+                    map[def.idPegawai.uppercase()] = def
+                }
+            }
+
+            var locations = dao.getAllLocations().map { it.toModel() }
+                .ifEmpty { preferences.loadCachedLocations() }
+            if (locations.isEmpty()) {
+                locations = CsvParser.inferLocationsFromEmployees(map.values.toList())
+            }
+            if (locations.isNotEmpty()) {
+                dao.replaceLocations(locations.map { SiteLocationEntity.fromModel(it) })
+                preferences.saveLocations(locations)
+            }
+
+            val resolvedEmployees = CsvParser.resolveEmployeeLocations(
+                map.values.sortedBy { it.idPegawai },
+                locations
+            )
+            dao.replaceEmployees(resolvedEmployees.map { EmployeeEntity.fromModel(it) })
+            preferences.saveEmployees(resolvedEmployees)
+
+            // Preserve any user-submitted logs stored in SharedPreferences before migrating into Room
+            val legacyLocalLogs = preferences.loadAttendanceHistory()
+                .filter { !it.id.startsWith("csv_") && !it.id.startsWith("log_") || it.serverMessage.isNotBlank() }
+            if (legacyLocalLogs.isNotEmpty()) {
+                dao.insertAttendanceLogs(
+                    legacyLocalLogs.map { log ->
+                        AttendanceLogEntity.fromModel(
+                            entry = log,
+                            sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                            isUserSubmitted = true
+                        )
+                    }
+                )
+            }
+
+            if (parsedLogs.isNotEmpty()) {
+                dao.replaceSyncedAttendanceLogs(
+                    parsedLogs.map { log ->
+                        AttendanceLogEntity.fromModel(
+                            entry = log,
+                            sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
+                            isUserSubmitted = false
+                        )
+                    }
+                )
+            }
+
+            if (currentSig.isNotEmpty()) {
+                preferences.csvDatabaseSignature = currentSig
             }
         }
 
-        var locations = dao.getAllLocations().map { it.toModel() }
-            .ifEmpty { preferences.loadCachedLocations() }
-        if (locations.isEmpty()) {
-            locations = CsvParser.inferLocationsFromEmployees(map.values.toList())
-        }
-        if (locations.isNotEmpty()) {
-            dao.replaceLocations(locations.map { SiteLocationEntity.fromModel(it) })
-            preferences.saveLocations(locations)
-        }
-
-        val resolvedEmployees = CsvParser.resolveEmployeeLocations(
-            map.values.sortedBy { it.idPegawai },
-            locations
-        )
-        dao.replaceEmployees(resolvedEmployees.map { EmployeeEntity.fromModel(it) })
-        preferences.saveEmployees(resolvedEmployees)
-
-        // Preserve any user-submitted logs stored in SharedPreferences before migrating into Room
-        val legacyLocalLogs = preferences.loadAttendanceHistory()
-            .filter { !it.id.startsWith("csv_") && !it.id.startsWith("log_") || it.serverMessage.isNotBlank() }
-        if (legacyLocalLogs.isNotEmpty()) {
-            dao.insertAttendanceLogs(
-                legacyLocalLogs.map { log ->
-                    AttendanceLogEntity.fromModel(
-                        entry = log,
-                        sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
-                        isUserSubmitted = true
-                    )
-                }
-            )
-        }
-
-        if (parsedLogs.isNotEmpty()) {
-            dao.replaceSyncedAttendanceLogs(
-                parsedLogs.map { log ->
-                    AttendanceLogEntity.fromModel(
-                        entry = log,
-                        sortTimestamp = CsvParser.parseSortTimestamp(log.dateKey, log.timeLabel),
-                        isUserSubmitted = false
-                    )
-                }
-            )
-        }
-
-        if (currentSig.isNotEmpty()) {
-            preferences.csvDatabaseSignature = currentSig
+        if (needsShiftReseed || needsReseed) {
+            val existingScheduleModels = dao.getAllShiftSchedules().map { it.toModel() }
+                .ifEmpty { preferences.loadCachedShiftSchedules() }
+            val currentLogs = parsedLogs.ifEmpty { dao.getAllAttendanceLogs().map { it.toModel() } }
+            val currentEmps = parsedEmployees.ifEmpty { dao.getAllEmployees().map { it.toModel() } }
+            val baseShifts = if (parsedShifts.isNotEmpty()) parsedShifts else existingScheduleModels
+            val mergedShifts = CsvParser.inferShiftSchedulesFromDatabase(baseShifts, currentLogs, currentEmps)
+            if (mergedShifts.isNotEmpty()) {
+                dao.replaceShiftSchedules(mergedShifts.map { ShiftScheduleEntity.fromModel(it) })
+                preferences.saveShiftSchedules(mergedShifts)
+            }
+            if (currentShiftSig.isNotEmpty()) {
+                preferences.shiftCsvSignature = currentShiftSig
+            }
         }
     }
 
@@ -130,6 +162,15 @@ class AttendanceRepository(
     suspend fun loadInitialAttendanceHistory(): List<AttendanceLogEntry> = withContext(Dispatchers.IO) {
         ensureAssetDatabaseSeeded()
         dao.getAllAttendanceLogs().map { it.toModel() }
+    }
+
+    suspend fun loadInitialShiftSchedules(): List<ShiftSchedule> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        val stored = dao.getAllShiftSchedules().map { it.toModel() }
+            .ifEmpty { preferences.loadCachedShiftSchedules() }
+        val logs = dao.getAllAttendanceLogs().map { it.toModel() }
+        val emps = dao.getAllEmployees().map { it.toModel() }
+        CsvParser.inferShiftSchedulesFromDatabase(stored, logs, emps)
     }
 
     suspend fun saveLocalAttendanceLog(entry: AttendanceLogEntry): List<AttendanceLogEntry> = withContext(Dispatchers.IO) {
@@ -153,6 +194,17 @@ class AttendanceRepository(
 
             var existingLocations = dao.getAllLocations().map { it.toModel() }
                 .ifEmpty { preferences.loadCachedLocations() }
+            if (CsvParser.isShiftScheduleSheet(cleanText)) {
+                val parsedShifts = CsvParser.parseShiftSchedules(cleanText)
+                if (parsedShifts.isNotEmpty()) {
+                    val emps = dao.getAllEmployees().map { it.toModel() }
+                    val logs = dao.getAllAttendanceLogs().map { it.toModel() }
+                    val merged = CsvParser.inferShiftSchedulesFromDatabase(parsedShifts, logs, emps)
+                    dao.replaceShiftSchedules(merged.map { ShiftScheduleEntity.fromModel(it) })
+                    preferences.saveShiftSchedules(merged)
+                    return@withContext Result.success(Triple(emps, existingLocations, logs))
+                }
+            }
             val parsedLocations = CsvParser.parseLocations(cleanText)
             if (parsedLocations.isNotEmpty()) {
                 dao.replaceLocations(parsedLocations.map { SiteLocationEntity.fromModel(it) })
@@ -242,6 +294,58 @@ class AttendanceRepository(
         }
 
         return dao.getAllLocations().map { it.toModel() }.ifEmpty { preferences.loadCachedLocations() }
+    }
+
+    suspend fun syncShiftSchedulesOnline(csvUrl: String, gasUrl: String): Result<List<ShiftSchedule>> = withContext(Dispatchers.IO) {
+        ensureAssetDatabaseSeeded()
+        val candidateUrls = AttendanceConfig.deriveShiftSchedulesSheetCsvUrls(csvUrl)
+        for (shiftUrl in candidateUrls) {
+            val res = api.fetchUrlText(shiftUrl)
+            if (res.isSuccess) {
+                val text = res.getOrThrow()
+                if (CsvParser.isShiftScheduleSheet(text)) {
+                    val parsed = CsvParser.parseShiftSchedules(text)
+                    if (parsed.isNotEmpty()) {
+                        val logs = dao.getAllAttendanceLogs().map { it.toModel() }
+                        val emps = dao.getAllEmployees().map { it.toModel() }
+                        val merged = CsvParser.inferShiftSchedulesFromDatabase(parsed, logs, emps)
+                        dao.replaceShiftSchedules(merged.map { ShiftScheduleEntity.fromModel(it) })
+                        preferences.saveShiftSchedules(merged)
+                        return@withContext Result.success(merged)
+                    }
+                }
+            }
+        }
+
+        val cleanGasUrl = AttendanceConfig.normalizeGasWebAppUrl(gasUrl)
+        if (cleanGasUrl.isNotEmpty() && cleanGasUrl.startsWith("http")) {
+            val gasCandidates = listOf(
+                "$cleanGasUrl?action=getJadwalShift&sheet=Jadwal%20Shift",
+                "$cleanGasUrl?action=getJadwal&sheet=Jadwal",
+                "$cleanGasUrl?action=getShifts&sheet=Shift"
+            )
+            for (url in gasCandidates) {
+                val res = api.fetchUrlText(url)
+                if (res.isSuccess) {
+                    val parsed = CsvParser.parseShiftSchedules(res.getOrThrow())
+                    if (parsed.isNotEmpty()) {
+                        val logs = dao.getAllAttendanceLogs().map { it.toModel() }
+                        val emps = dao.getAllEmployees().map { it.toModel() }
+                        val merged = CsvParser.inferShiftSchedulesFromDatabase(parsed, logs, emps)
+                        dao.replaceShiftSchedules(merged.map { ShiftScheduleEntity.fromModel(it) })
+                        preferences.saveShiftSchedules(merged)
+                        return@withContext Result.success(merged)
+                    }
+                }
+            }
+        }
+
+        val cached = loadInitialShiftSchedules()
+        if (cached.isNotEmpty()) {
+            Result.success(cached)
+        } else {
+            Result.failure(Exception("Gagal memuat jadwal shift dari server."))
+        }
     }
 
     suspend fun syncEmployeesOnline(csvUrl: String, gasUrl: String): Result<List<SheetEmployee>> = withContext(Dispatchers.IO) {

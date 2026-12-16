@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.graphics.Bitmap
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
@@ -15,7 +17,11 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -76,6 +82,8 @@ fun AttendanceScreen(
     onStartAttendanceFlow: (String) -> Unit,
     onStepBack: () -> Unit,
     onShiftSelect: (String) -> Unit = {},
+    onConfirmShiftAndProceedToPhoto: () -> Unit = {},
+    onRefreshShiftSchedules: () -> Unit = {},
     onGuardPostChange: (String) -> Unit = {},
     onProceedToTakePhoto: () -> Unit,
     onSelfieCaptured: (Bitmap, Boolean) -> Unit,
@@ -89,49 +97,96 @@ fun AttendanceScreen(
     onDismissRadiusAlert: () -> Unit = {}
 ) {
     if (uiState.attendanceStep != AttendanceStep.HOME) {
-        BackHandler(enabled = !uiState.isSubmitting) {
+        BackHandler(enabled = !uiState.isSubmitting && !uiState.isCheckingLocation) {
             onStepBack()
         }
     }
 
-    when (uiState.attendanceStep) {
-        AttendanceStep.HOME -> {
-            AttendanceHomeView(
-                modifier = modifier,
-                uiState = uiState,
-                onStartAttendanceFlow = onStartAttendanceFlow,
-                onRefreshLocation = onRefreshLocation,
-                onRefreshAttendance = onRefreshAttendance,
-                onOpenHistory = onOpenHistory,
-                onOpenSettings = onOpenSettings,
-                onLogout = onLogout,
-                onDismissRadiusAlert = onDismissRadiusAlert
-            )
-        }
-        AttendanceStep.CHECK_LOCATION -> {
-            AttendanceLocationCheckView(
-                modifier = modifier,
-                uiState = uiState,
-                onStepBack = onStepBack,
-                onProceedToTakePhoto = onProceedToTakePhoto,
-                onRefreshLocation = onRefreshLocation
-            )
-        }
-        AttendanceStep.TAKE_PHOTO -> {
-            CameraSelfieView(
-                modifier = modifier,
-                onPhotoCaptured = onSelfieCaptured,
-                onCancel = onStepBack
-            )
-        }
-        AttendanceStep.CONFIRM_SAVE -> {
-            AttendanceConfirmSaveView(
-                modifier = modifier,
-                uiState = uiState,
-                onStepBack = onStepBack,
-                onRetakeSelfie = onRetakeSelfie,
-                onSubmitAttendance = onSubmitAttendance
-            )
+    AnimatedContent(
+        targetState = uiState.attendanceStep,
+        transitionSpec = {
+            val forward = targetState.ordinal >= initialState.ordinal
+            if (forward) {
+                (slideInHorizontally(tween(280, easing = FastOutSlowInEasing)) { it / 6 } +
+                    scaleIn(initialScale = 0.97f, animationSpec = tween(280, easing = FastOutSlowInEasing)) +
+                    fadeIn(tween(240)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { -it / 8 } +
+                            fadeOut(tween(180))
+                    )
+            } else {
+                (slideInHorizontally(tween(260, easing = FastOutSlowInEasing)) { -it / 6 } +
+                    fadeIn(tween(220)))
+                    .togetherWith(
+                        slideOutHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 6 } +
+                            fadeOut(tween(180))
+                    )
+            }
+        },
+        label = "attendance_step_transition"
+    ) { step ->
+        when (step) {
+            AttendanceStep.HOME -> {
+                AttendanceHomeView(
+                    modifier = modifier,
+                    uiState = uiState,
+                    onStartAttendanceFlow = onStartAttendanceFlow,
+                    onRefreshLocation = onRefreshLocation,
+                    onRefreshAttendance = onRefreshAttendance,
+                    onOpenHistory = onOpenHistory,
+                    onOpenSettings = onOpenSettings,
+                    onLogout = onLogout,
+                    onDismissRadiusAlert = onDismissRadiusAlert
+                )
+            }
+            AttendanceStep.SELECT_SHIFT -> {
+                AttendanceShiftSelectionView(
+                    modifier = modifier,
+                    uiState = uiState,
+                    onStepBack = onStepBack,
+                    onShiftSelect = onShiftSelect,
+                    onConfirmShiftAndProceedToPhoto = onConfirmShiftAndProceedToPhoto,
+                    onRefreshShiftSchedules = onRefreshShiftSchedules
+                )
+            }
+            AttendanceStep.CHECK_LOCATION -> {
+                AttendanceLocationCheckView(
+                    modifier = modifier,
+                    uiState = uiState,
+                    onStepBack = onStepBack,
+                    onProceedToTakePhoto = onProceedToTakePhoto,
+                    onRefreshLocation = onRefreshLocation
+                )
+            }
+            AttendanceStep.TAKE_PHOTO -> {
+                val matchedSchedule = uiState.shiftSchedules.find {
+                    it.idShift.equals(uiState.shift, ignoreCase = true)
+                }
+                val shiftLabel = if (matchedSchedule != null) {
+                    if (matchedSchedule.jamMulai.isNotBlank() && matchedSchedule.jamSelesai.isNotBlank()) {
+                        "${matchedSchedule.namaShift} (${matchedSchedule.jamMulai}-${matchedSchedule.jamSelesai})"
+                    } else {
+                        matchedSchedule.namaShift
+                    }
+                } else {
+                    uiState.shift.ifBlank { "-" }
+                }
+                CameraSelfieView(
+                    modifier = modifier,
+                    contextLabel = "Absen ${uiState.jenisAbsen} • Shift: $shiftLabel",
+                    onPhotoCaptured = onSelfieCaptured,
+                    onCancel = onStepBack
+                )
+            }
+            AttendanceStep.CONFIRM_SAVE -> {
+                AttendanceConfirmSaveView(
+                    modifier = modifier,
+                    uiState = uiState,
+                    onStepBack = onStepBack,
+                    onRetakeSelfie = onRetakeSelfie,
+                    onSubmitAttendance = onSubmitAttendance
+                )
+            }
         }
     }
 }
@@ -195,6 +250,16 @@ private fun AttendanceHomeView(
                 ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
                 ?: "-"
         }
+    }
+    val activeShiftId = remember(shiftStatus, uiState.shift) {
+        shiftStatus.activeMasuk?.shift?.ifBlank { null }
+            ?: shiftStatus.displayPulang?.shift?.ifBlank { null }
+            ?: shiftStatus.displayMasuk?.shift?.ifBlank { null }
+            ?: uiState.shift
+    }
+    val activeShiftDisplay = remember(activeShiftId, uiState.shiftSchedules) {
+        val matched = uiState.shiftSchedules.find { it.idShift.equals(activeShiftId, ignoreCase = true) }
+        matched?.namaShift?.ifBlank { activeShiftId } ?: activeShiftId
     }
 
     val sevenDaysData = remember(userLogs, todayDateStr) {
@@ -384,6 +449,7 @@ private fun AttendanceHomeView(
                                     masukDateLabel = if (isCrossDayShift) AttendanceSessionResolver.formatShortDate(activeMasuk.dateKey) else "",
                                     isCrossDay = isCrossDayShift,
                                     lokasi = activeMasuk.lokasiKeterangan.ifBlank { namaLokasiDisplay },
+                                    shiftLabel = activeShiftDisplay,
                                     modifier = Modifier
                                         .widthIn(max = 640.dp)
                                         .fillMaxWidth()
@@ -520,7 +586,7 @@ private fun AttendanceHomeView(
                                             isCheckingMasuk -> "Cek radius..."
                                             isMasukDone && masukEntry != null && isCrossDayShift -> "Masuk $masukDateLabel (${masukEntry.timeLabel})"
                                             isMasukDone && masukEntry != null -> "Sudah Absen (${masukEntry.timeLabel})"
-                                            else -> "Ambil Foto"
+                                            else -> "Pilih Shift & Foto"
                                         },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -657,7 +723,8 @@ private fun AttendanceHomeView(
                                         text = when {
                                             isCheckingPulang -> "Cek radius..."
                                             isPulangDone && pulangEntry != null -> "Sudah Pulang (${pulangEntry.timeLabel})"
-                                            else -> "Ambil Foto"
+                                            isWorkingActive && activeShiftDisplay.isNotBlank() -> "Shift $activeShiftDisplay • Foto"
+                                            else -> "Cek Lokasi & Foto"
                                         },
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
@@ -706,12 +773,22 @@ private fun AttendanceHomeView(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = if (isCrossDayShift) "Ringkasan Shift Lintas Hari" else "Ringkasan Hari Ini",
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF0F172A)
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (isCrossDayShift) "Ringkasan Shift Lintas Hari" else "Ringkasan Hari Ini",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF0F172A)
+                                    )
+                                    if ((masukEntry != null || isWorkingActive) && activeShiftDisplay.isNotBlank()) {
+                                        Text(
+                                            text = "Jadwal Shift: $activeShiftDisplay",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = Color(0xFF015AAA)
+                                        )
+                                    }
+                                }
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = todayStatusBg
@@ -1292,6 +1369,7 @@ private fun AttendanceProgressStepperCard(
     masukDateLabel: String = "",
     isCrossDay: Boolean = false,
     lokasi: String,
+    shiftLabel: String = "",
     modifier: Modifier = Modifier
 ) {
     val infiniteTransition = rememberInfiniteTransition(label = "working_pulse")
@@ -1606,7 +1684,11 @@ private fun AttendanceProgressStepperCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = "Masuk tercatat di ${lokasi.ifBlank { "Lokasi Tugas" }}",
+                        text = if (shiftLabel.isNotBlank()) {
+                            "Shift $shiftLabel • ${lokasi.ifBlank { "Lokasi Tugas" }}"
+                        } else {
+                            "Masuk tercatat di ${lokasi.ifBlank { "Lokasi Tugas" }}"
+                        },
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium,
                         color = Color(0xFF475569),
@@ -1619,6 +1701,527 @@ private fun AttendanceProgressStepperCard(
     }
 }
 
+
+@Composable
+private fun AttendanceShiftSelectionView(
+    modifier: Modifier = Modifier,
+    uiState: AttendanceScreenUiState,
+    onStepBack: () -> Unit,
+    onShiftSelect: (String) -> Unit,
+    onConfirmShiftAndProceedToPhoto: () -> Unit,
+    onRefreshShiftSchedules: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val allSchedules = remember(uiState.shiftSchedules) {
+        uiState.shiftSchedules.filter { it.isActive }
+    }
+    val locationSchedules = remember(allSchedules, uiState.idLokasi) {
+        if (uiState.idLokasi.isBlank()) {
+            allSchedules
+        } else {
+            allSchedules.filter { it.matchesLocation(uiState.idLokasi) }.ifEmpty { allSchedules }
+        }
+    }
+    val hasOtherLocationSchedules = locationSchedules.size < allSchedules.size
+    var showAllLocations by remember { mutableStateOf(false) }
+
+    val displayedSchedules = remember(showAllLocations, allSchedules, locationSchedules) {
+        if (showAllLocations) allSchedules else locationSchedules
+    }
+
+    val selectedSchedule = remember(allSchedules, uiState.shift) {
+        allSchedules.find { it.idShift.equals(uiState.shift, ignoreCase = true) }
+    }
+
+    val namaLokasiDisplay = remember(uiState.lokasiKeterangan, uiState.matchedEmployee) {
+        uiState.lokasiKeterangan.ifBlank {
+            uiState.matchedEmployee?.siteName?.ifBlank { null }
+                ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
+                ?: "Lokasi Tugas"
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Top Header Bar
+        Surface(
+            color = Color.White,
+            tonalElevation = 2.dp,
+            shadowElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = onStepBack,
+                    enabled = !uiState.isCheckingLocation,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("back_from_shift_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Kembali",
+                        tint = Color(0xFF0F172A)
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Langkah 1 dari 2 • Absen Masuk",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF015AAA)
+                    )
+                    Text(
+                        text = "Pilih Jadwal Shift",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF0F172A)
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onRefreshShiftSchedules()
+                    },
+                    enabled = !uiState.isCheckingLocation,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("refresh_shift_schedules_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Sync,
+                        contentDescription = "Segarkan Jadwal Shift",
+                        tint = Color(0xFF015AAA)
+                    )
+                }
+            }
+        }
+
+        // Scrollable Shift List
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Context Info Card
+            item(key = "shift_context_card") {
+                Card(
+                    modifier = Modifier
+                        .widthIn(max = 640.dp)
+                        .fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color.White),
+                    border = BorderStroke(1.dp, Color(0xFFE2E8F0)),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .background(Color(0xFFE6F2FC), CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = Color(0xFF015AAA),
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Pilih jadwal shift dari database sebelum foto",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF0F172A)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${uiState.nama} • $namaLokasiDisplay",
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF64748B),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Radius Alert if GPS failed
+            val radiusAlert = uiState.radiusAlertMessage
+            if (!radiusAlert.isNullOrBlank()) {
+                item(key = "shift_radius_alert") {
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .testTag("shift_radius_alert_banner"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFFEF2F2),
+                        border = BorderStroke(1.dp, Color(0xFFFCA5A5))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOff,
+                                contentDescription = null,
+                                tint = Color(0xFFDC2626),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = radiusAlert,
+                                fontSize = 11.5.sp,
+                                color = Color(0xFF7F1D1D),
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Filter Chips (Lokasi Anda vs Semua Lokasi)
+            if (hasOtherLocationSchedules) {
+                item(key = "shift_location_filter") {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !showAllLocations,
+                            onClick = { showAllLocations = false },
+                            label = {
+                                Text(
+                                    text = "Lokasi Anda (${locationSchedules.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            modifier = Modifier.testTag("shift_filter_location"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFFE6F2FC),
+                                selectedLabelColor = Color(0xFF015AAA)
+                            )
+                        )
+                        FilterChip(
+                            selected = showAllLocations,
+                            onClick = { showAllLocations = true },
+                            label = {
+                                Text(
+                                    text = "Semua Lokasi (${allSchedules.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            },
+                            modifier = Modifier.testTag("shift_filter_all"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = Color(0xFFE6F2FC),
+                                selectedLabelColor = Color(0xFF015AAA)
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (displayedSchedules.isEmpty()) {
+                item(key = "shift_empty_state") {
+                    Card(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.EventBusy,
+                                contentDescription = null,
+                                tint = Color(0xFF94A3B8),
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = "Belum ada data jadwal shift",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF334155)
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Ketuk ikon segarkan di kanan atas untuk memuat dari Google Sheet.",
+                                fontSize = 12.sp,
+                                color = Color(0xFF64748B),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = displayedSchedules,
+                    key = { it.idShift }
+                ) { schedule ->
+                    val isSelected = uiState.shift.equals(schedule.idShift, ignoreCase = true)
+                    val isDefaultForUser = uiState.matchedEmployee?.defaultShift
+                        ?.equals(schedule.idShift, ignoreCase = true) == true
+                    val locationSummary = remember(schedule.locationIds, uiState.siteLocations) {
+                        if (schedule.locationIds.isEmpty()) {
+                            "Semua Lokasi"
+                        } else {
+                            schedule.locationIds.joinToString(", ") { locId ->
+                                uiState.siteLocations.find { it.idLokasi.equals(locId, ignoreCase = true) }
+                                    ?.namaLokasi ?: locId
+                            }
+                        }
+                    }
+
+                    Card(
+                        onClick = {
+                            if (!uiState.isCheckingLocation) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onShiftSelect(schedule.idShift)
+                            }
+                        },
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 64.dp)
+                            .testTag("shift_option_${schedule.idShift.lowercase()}"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSelected) Color(0xFFF0F7FF) else Color.White
+                        ),
+                        border = BorderStroke(
+                            width = if (isSelected) 2.dp else 1.dp,
+                            color = if (isSelected) Color(0xFF015AAA) else Color(0xFFE2E8F0)
+                        ),
+                        elevation = CardDefaults.cardElevation(
+                            defaultElevation = if (isSelected) 3.dp else 0.5.dp
+                        )
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .background(
+                                        color = if (isSelected) Color(0xFF015AAA) else Color(0xFFF8FAFC),
+                                        shape = CircleShape
+                                    )
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = if (isSelected) Color(0xFF015AAA) else Color(0xFFCBD5E1),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Terpilih",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.width(12.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = schedule.namaShift,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isSelected) Color(0xFF003B73) else Color(0xFF0F172A),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isDefaultForUser) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color(0xFFDCFCE7)
+                                        ) {
+                                            Text(
+                                                text = "Default",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF15803D),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (schedule.isFleksibel) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color(0xFFFEF3C7)
+                                        ) {
+                                            Text(
+                                                text = "Fleksibel",
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFB45309),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = schedule.timeRangeLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF015AAA)
+                                    )
+                                    Text(
+                                        text = "•",
+                                        fontSize = 12.sp,
+                                        color = Color(0xFF94A3B8)
+                                    )
+                                    Text(
+                                        text = locationSummary,
+                                        fontSize = 11.5.sp,
+                                        color = Color(0xFF64748B),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            item(key = "shift_list_bottom_spacer") {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+        }
+
+        // Bottom Sticky Action Bar
+        Surface(
+            color = Color.White,
+            shadowElevation = 10.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                if (selectedSchedule != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Shift dipilih: ${selectedSchedule.namaShift}",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF0F172A)
+                        )
+                        Text(
+                            text = selectedSchedule.timeRangeLabel,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color(0xFF015AAA)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onConfirmShiftAndProceedToPhoto()
+                    },
+                    enabled = !uiState.isCheckingLocation && (selectedSchedule != null || uiState.shift.isNotBlank()),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("confirm_shift_button"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF059669))
+                ) {
+                    if (uiState.isCheckingLocation) {
+                        CircularProgressIndicator(
+                            color = Color.White,
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.4.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Memeriksa Radius Lokasi...",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.PhotoCamera,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Lanjut Ambil Foto Masuk",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun AttendanceLocationCheckView(
@@ -1967,8 +2570,21 @@ private fun AttendanceConfirmSaveView(
                             ?: uiState.matchedEmployee?.defaultLocation?.ifBlank { null }
                             ?: "-"
                     }
+                    val confirmShiftSchedule = uiState.shiftSchedules.find {
+                        it.idShift.equals(uiState.shift, ignoreCase = true)
+                    }
+                    val confirmShiftDisplay = if (confirmShiftSchedule != null) {
+                        if (confirmShiftSchedule.jamMulai.isNotBlank() && confirmShiftSchedule.jamSelesai.isNotBlank()) {
+                            "${confirmShiftSchedule.namaShift} (${confirmShiftSchedule.jamMulai}-${confirmShiftSchedule.jamSelesai})"
+                        } else {
+                            confirmShiftSchedule.namaShift
+                        }
+                    } else {
+                        uiState.shift.ifBlank { "-" }
+                    }
                     SummaryRow("Petugas", "${uiState.nama} (${uiState.employeeId})")
                     SummaryRow("Jenis Absen", uiState.jenisAbsen)
+                    SummaryRow("Jadwal Shift", confirmShiftDisplay)
                     SummaryRow("Lokasi Kerja", confirmLokasiDisplay)
                     SummaryRow("Waktu & Tanggal", selfie?.timestampLabel ?: "Memproses...")
                     SummaryRow("Koordinat", selfie?.coordinateLabel ?: "-")

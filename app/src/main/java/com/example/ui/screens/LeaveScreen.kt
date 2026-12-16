@@ -85,7 +85,7 @@ fun LeaveScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
+            .background(Color.Transparent)
     ) {
         WorkerTopHeader(
             workerName = uiState.nama,

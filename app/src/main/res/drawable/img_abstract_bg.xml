@@ -4,52 +4,74 @@
     android:viewportWidth="412"
     android:viewportHeight="915">
 
-    <!-- Background Base -->
+    <!-- Clean Architectural Concrete / Ice-Blue Base -->
     <path
-        android:fillColor="#F1F5F9"
-        android:pathData="M0,0h412v915h-412z" />
+        android:fillColor="#F4F7FB"
+        android:pathData="M0,0 L412,0 L412,915 L0,915 Z" />
 
-    <!-- Top Flowing Waves -->
+    <!-- Multi-Level Parking Building Deck Tiers (Top Right Perspective) -->
     <path
-        android:fillAlpha="0.22"
+        android:fillAlpha="0.06"
         android:fillColor="#015AAA"
-        android:pathData="M0,0 L412,0 L412,240 C340,280 280,180 190,230 C100,280 50,210 0,250 Z" />
-
+        android:pathData="M180,40 L430,-20 L430,85 L220,135 Z" />
     <path
-        android:fillAlpha="0.16"
-        android:fillColor="#0EA5E9"
-        android:pathData="M0,0 L412,0 L412,180 C310,210 240,130 150,190 C70,240 30,160 0,190 Z" />
-
+        android:fillAlpha="0.05"
+        android:fillColor="#0284C7"
+        android:pathData="M210,120 L430,68 L430,170 L245,215 Z" />
     <path
-        android:fillAlpha="0.10"
+        android:fillAlpha="0.04"
+        android:fillColor="#015AAA"
+        android:pathData="M240,200 L430,155 L430,255 L270,295 Z" />
+
+    <!-- Sloped Parking Ramp Connecting Decks -->
+    <path
+        android:fillAlpha="0.05"
         android:fillColor="#38BDF8"
-        android:pathData="M0,0 L412,0 L412,120 C320,150 220,90 120,130 C50,160 20,110 0,130 Z" />
+        android:pathData="M180,90 L310,190 L290,225 L160,125 Z" />
 
-    <!-- Mid Floating Decorative Blobs / Arcs -->
+    <!-- Multi-Level Parking Deck Tiers (Bottom Left Perspective) -->
     <path
-        android:fillAlpha="0.08"
+        android:fillAlpha="0.05"
         android:fillColor="#015AAA"
-        android:pathData="M-50,420 C50,380 140,460 210,400 C280,340 370,410 450,380 L450,560 C360,600 270,520 180,570 C90,620 -10,540 -50,560 Z" />
-
+        android:pathData="M-20,660 L210,720 L185,805 L-20,750 Z" />
     <path
-        android:fillAlpha="0.07"
-        android:fillColor="#0EA5E9"
-        android:pathData="M-20,620 C80,590 180,660 260,610 C340,560 400,630 440,600 L440,730 C350,770 250,700 160,740 C70,780 10,720 -20,730 Z" />
+        android:fillAlpha="0.06"
+        android:fillColor="#0284C7"
+        android:pathData="M-20,745 L245,815 L220,905 L-20,840 Z" />
 
-    <!-- Bottom Soft Ground Waves -->
+    <!-- Structural Parking Pillars -->
     <path
-        android:fillAlpha="0.14"
+        android:fillAlpha="0.05"
+        android:fillColor="#0F172A"
+        android:pathData="M340,35 L352,32 L352,265 L340,268 Z" />
+    <path
+        android:fillAlpha="0.04"
+        android:fillColor="#0F172A"
+        android:pathData="M56,675 L68,678 L68,885 L56,882 Z" />
+
+    <!-- Angled Parking Stall Divider Lines (Upper Left Zone) -->
+    <path
+        android:strokeAlpha="0.07"
+        android:strokeColor="#015AAA"
+        android:strokeWidth="1.8"
+        android:pathData="M-10,160 L58,120 M10,195 L78,155 M30,230 L98,190 M50,265 L118,225" />
+
+    <!-- Angled Parking Stall Divider Lines (Mid-Right Zone) -->
+    <path
+        android:strokeAlpha="0.07"
+        android:strokeColor="#0284C7"
+        android:strokeWidth="1.8"
+        android:pathData="M310,410 L388,365 M330,445 L408,400 M350,480 L428,435 M370,515 L448,470" />
+
+    <!-- Subtle Geometric "P" Sign Frame Watermark (Lower Right) -->
+    <path
+        android:strokeAlpha="0.06"
+        android:strokeColor="#015AAA"
+        android:strokeWidth="2.5"
+        android:pathData="M312,670 L368,670 Q380,670 380,682 L380,738 Q380,750 368,750 L312,750 Q300,750 300,738 L300,682 Q300,670 312,670 Z" />
+    <path
+        android:fillAlpha="0.06"
         android:fillColor="#015AAA"
-        android:pathData="M0,760 C80,720 170,790 250,740 C330,690 380,750 412,730 L412,915 L0,915 Z" />
-
-    <path
-        android:fillAlpha="0.18"
-        android:fillColor="#0EA5E9"
-        android:pathData="M0,810 C90,780 180,840 270,800 C340,770 380,810 412,795 L412,915 L0,915 Z" />
-
-    <path
-        android:fillAlpha="0.12"
-        android:fillColor="#D6E9FA"
-        android:pathData="M0,850 C110,830 210,880 300,840 C360,820 395,850 412,840 L412,915 L0,915 Z" />
+        android:pathData="M324,686 L345,686 C356,686 363,693 363,703 C363,713 356,720 345,720 L334,720 L334,736 L324,736 Z M334,695 L334,711 L344,711 C350,711 353,708 353,703 C353,698 350,695 344,695 Z" />
 
 </vector>

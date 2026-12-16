@@ -1,6 +1,15 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -42,21 +51,40 @@ fun VehiclePatrolScreen(
     var notesInput by remember { mutableStateOf("") }
     var showCamera by remember { mutableStateOf(false) }
 
-    if (showCamera) {
-        CameraSelfieView(
-            onPhotoCaptured = { _, _ ->
-                showCamera = false
-            },
-            onCancel = { showCamera = false }
-        )
-        return
+    BackHandler(enabled = showCamera) {
+        showCamera = false
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFFF8FAFC))
-    ) {
+    AnimatedContent(
+        targetState = showCamera,
+        transitionSpec = {
+            if (targetState) {
+                (slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 8 } +
+                    fadeIn(tween(220)))
+                    .togetherWith(fadeOut(tween(180)))
+            } else {
+                fadeIn(tween(220))
+                    .togetherWith(
+                        slideOutVertically(tween(220, easing = FastOutSlowInEasing)) { it / 8 } +
+                            fadeOut(tween(180))
+                    )
+            }
+        },
+        label = "patrol_camera_transition"
+    ) { cameraOpen ->
+        if (cameraOpen) {
+            CameraSelfieView(
+                onPhotoCaptured = { _, _ ->
+                    showCamera = false
+                },
+                onCancel = { showCamera = false }
+            )
+        } else {
+            Column(
+                modifier = modifier
+                    .fillMaxSize()
+                    .background(Color.Transparent)
+            ) {
         WorkerTopHeader(
             workerName = uiState.nama,
             workerRole = uiState.role,
@@ -329,6 +357,8 @@ fun VehiclePatrolScreen(
                         }
                     }
                 }
+            }
+        }
             }
         }
     }

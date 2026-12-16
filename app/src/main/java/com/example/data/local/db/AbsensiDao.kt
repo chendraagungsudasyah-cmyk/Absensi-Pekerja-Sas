@@ -74,4 +74,21 @@ interface AbsensiDao {
             insertAttendanceLogs(logs)
         }
     }
+
+    @Query("SELECT * FROM shift_schedules ORDER BY rowid ASC")
+    suspend fun getAllShiftSchedules(): List<ShiftScheduleEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertShiftSchedules(schedules: List<ShiftScheduleEntity>)
+
+    @Query("DELETE FROM shift_schedules")
+    suspend fun clearShiftSchedules()
+
+    @Transaction
+    suspend fun replaceShiftSchedules(schedules: List<ShiftScheduleEntity>) {
+        clearShiftSchedules()
+        if (schedules.isNotEmpty()) {
+            insertShiftSchedules(schedules)
+        }
+    }
 }

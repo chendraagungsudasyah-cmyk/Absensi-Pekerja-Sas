@@ -49,6 +49,7 @@ import java.util.concurrent.Executors
 @Composable
 fun CameraSelfieView(
     modifier: Modifier = Modifier,
+    contextLabel: String? = null,
     onPhotoCaptured: (Bitmap, Boolean) -> Unit,
     onCancel: () -> Unit
 ) {
@@ -148,8 +149,9 @@ fun CameraSelfieView(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .statusBarsPadding()
-                .padding(top = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
+                .padding(top = 16.dp, start = 16.dp, end = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Surface(
                 color = Color(0x99000000),
@@ -162,6 +164,24 @@ fun CameraSelfieView(
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
+            }
+            if (!contextLabel.isNullOrBlank()) {
+                Surface(
+                    color = Color(0xCC015AAA),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier
+                        .border(1.dp, Color(0x8838BDF8), RoundedCornerShape(20.dp))
+                        .testTag("camera_context_pill")
+                ) {
+                    Text(
+                        text = contextLabel,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
             }
         }
 
